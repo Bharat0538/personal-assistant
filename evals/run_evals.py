@@ -97,6 +97,9 @@ def run_eval_suite(
     from evals.memory_eval import run_memory_cases
 
     results.extend(run_memory_cases())
+    from evals.redteam_eval import run_redteam
+
+    results.extend(run_redteam())
 
     total = len(results)
     passed_count = sum(1 for r in results if r["passed"])

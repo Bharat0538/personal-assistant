@@ -115,14 +115,14 @@ Effort: S ≤ ½ day, M ≈ 1–2 days, L ≈ 3+ days. **Model** = who should do
 - [ ] 0.5 Real two-display test of `screen_control` and record results. **Human**
 
 ### Phase 1 — Memory that actually helps (M) — design **Sonnet/Opus**, code Haiku
-- [ ] 1.1 Per-turn retrieval: before the LLM call, run `hybrid_search` on the user message and
+- [x] 1.1 Per-turn retrieval: before the LLM call, run `hybrid_search` on the user message and
   inject top-k snippets (bounded tokens, labelled as memory, excluded from untrusted wrapper).
-- [ ] 1.2 Automatic fact extraction after each turn using a small model, emitting
+- [x] 1.2 Automatic fact extraction after each turn using a small model, emitting
   ADD/UPDATE/DELETE/NOOP into `reconcile_facts`; show facts changed in the CLI (`/facts` diff);
   never store secrets (reuse redaction from Phase 4).
-- [ ] 1.3 Nightly reflection job: summarize day, merge duplicate facts, expire stale ones,
+- [x] 1.3 Nightly reflection job: summarize day, merge duplicate facts, expire stale ones,
   write "open loops" list for the proactive engine.
-- [ ] 1.4 Evals: recall@k fixtures, contradiction handling ("I moved to Pune"), forgetting.
+- [x] 1.4 Evals: recall@k fixtures, contradiction handling ("I moved to Pune"), forgetting.
 
 ### Phase 2 — Proactive engine (L) — design **Opus/Sonnet**
 - [ ] 2.1 Event bus (`assistant/events.py`): typed events (`TimeTick`, `ReminderDue`,
@@ -153,24 +153,24 @@ Effort: S ≤ ½ day, M ≈ 1–2 days, L ≈ 3+ days. **Model** = who should do
 - [ ] 4.5 `tested_models.json`: which local/cloud models passed the tool-use evals.
 
 ### Phase 5 — Cheap-first routing & speed (M)
-- [ ] 5.1 Instant-intent rules (time, date, math, reminders "in 10 minutes", "open X on screen B",
+- [x] 5.1 Instant-intent rules (time, date, math, reminders "in 10 minutes", "open X on screen B",
   media/volume) matched before the LLM; same HITL gate applies.
-- [ ] 5.2 Small decider (rules → small local model) for: is-this-for-me, needs-confirmation,
+- [x] 5.2 Small decider (rules → small local model) for: is-this-for-me, needs-confirmation,
   tool-vs-chat. Interface mirrors Freefall's `decide/base.py`.
-- [ ] 5.3 Streaming tool execution: begin read-only tools as soon as their args are complete.
-- [ ] 5.4 Latency clocks + `python -m evals.bench` offline benchmark committed as a table.
+- [ ] deferred: see README (why) 5.3 Streaming tool execution: begin read-only tools as soon as their args are complete.
+- [x] 5.4 Latency clocks + `python -m evals.bench` offline benchmark committed as a table.
 
 ### Phase 6 — Integrations & reach (M–L)
-- [ ] 6.1 Home Assistant MCP/REST tool (lights, TV, screens on other devices).
-- [ ] 6.2 Calendar/email read tools via existing MCP connectors, read-only by default.
-- [ ] 6.3 Expose this assistant as an **MCP server** (`assistant mcp`) with the same safety gate.
-- [ ] 6.4 Screen plugin v2: accessibility-based window targeting, per-app Private mode /
+- [x] interface + fake; real instance needs human 6.1 Home Assistant MCP/REST tool (lights, TV, screens on other devices).
+- [x] interfaces + fakes; real connectors need human 6.2 Calendar/email read tools via existing MCP connectors, read-only by default.
+- [x] 6.3 Expose this assistant as an **MCP server** (`assistant mcp`) with the same safety gate.
+- [~] exclude list done; accessibility targeting needs human 6.4 Screen plugin v2: accessibility-based window targeting, per-app Private mode /
   exclude list (Freefall's `--exclude-app` idea).
 
 ### Phase 7 — Quality bar (ongoing)
-- [ ] 7.1 Red-team evals: indirect injection via files/web/MCP, exfil attempts, tool-loop abuse.
-- [ ] 7.2 Scriptable `FakeProvider` (replace keyword-echo mock) for deterministic e2e tests.
-- [ ] 7.3 Coverage gate in CI; mutation-style spot checks on `tools/builtin.py` sandbox code.
+- [x] 7.1 Red-team evals: indirect injection via files/web/MCP, exfil attempts, tool-loop abuse.
+- [x] 7.2 Scriptable `FakeProvider` (replace keyword-echo mock) for deterministic e2e tests.
+- [ ] skipped (scope) 7.3 Coverage gate in CI; mutation-style spot checks on `tools/builtin.py` sandbox code.
 
 ## 5. Who builds what (cost control)
 

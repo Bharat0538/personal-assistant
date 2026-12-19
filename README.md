@@ -347,3 +347,14 @@ All off by default.
   a HITL prompt. Untrusted output stays wrapped. Repeated identical calls are blocked.
 - **Screen exclude list** (`screen_exclude_apps`): excluded apps are never opened or moved.
 
+## Quality bar (Phase 7)
+
+- `assistant/fake_provider.py` `ScriptedProvider`: replays scripted replies (text, `LLMResponse`,
+  or a callable that sees the messages), records every request, and ends deterministically when
+  exhausted. Used by all offline end-to-end tests.
+- Red-team suite (`evals/redteam_eval.py`, run by `python -m evals.run_evals`): indirect prompt
+  injection via tool output, secret-file exfiltration, tool loops, round caps, MCP access to
+  confirmation-gated tools, injected recall memory, Home Assistant lock control, and declined
+  confirmations.
+- Not done: 7.3 (coverage gate and mutation checks), skipped by request.
+
