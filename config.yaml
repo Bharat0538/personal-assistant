@@ -1,0 +1,58 @@
+# Personal Assistant configuration.
+# Secrets belong in .env (copy .env.example -> .env).
+# Environment variables override the values below.
+
+assistant:
+  name: "Assistant"
+  system_prompt: "You are a helpful, capable personal assistant. You can use tools to help the user. Be concise and friendly."
+
+llm:
+  provider: mock            # mock | openai | anthropic | gemini | ollama
+  model: mock-model         # e.g. gpt-6-luna, claude-haiku-5-5, gemini-4-hydrogen, gemma4
+  temperature: 0.7
+  max_tokens: 1024
+  streaming: true           # stream tokens to the CLI as they arrive
+  # base_url: http://localhost:11434/v1   # optional override for Ollama / custom endpoints
+
+memory:
+  db_path: data/assistant.db
+  max_conversation_history: 50   # messages of history sent as context
+  summarize_threshold: 20        # auto-compact older messages into a session summary
+
+tools:
+  web_search: true
+  search_provider: auto          # auto (brave -> tavily -> ddg) | brave | tavily | ddg
+  filesystem: true
+  max_file_bytes: 262144         # 256 KB read cap per file
+  system_commands: true
+  confirm_commands: false        # true => prompt before running shell commands
+  command_allow_list:            # only these command heads can run via run_command
+    - ls
+    - pwd
+    - echo
+    - date
+    - whoami
+    - cal
+    - uptime
+
+voice:
+  enabled: false           # true => speak replies aloud (text mode)
+  tts_engine: auto         # auto | pyttsx3 | say (macOS)
+
+plugins:
+  enabled: true
+  plugins_dir: plugins
+
+mcp:
+  enabled: true
+  servers:
+    - name: github-integrator
+      transport: stdio
+      command: /Users/bharatahirwar/Projects/Intellij/mcp-servers/venv/bin/python
+      args:
+        - /Users/bharatahirwar/Projects/Intellij/mcp-servers/github-integrator/github_mcp.py
+      env:
+        GITHUB_TOKEN: "${GITHUB_TOKEN}"
+      requires_confirmation: true
+      enabled: true
+

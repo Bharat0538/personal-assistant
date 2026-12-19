@@ -1,0 +1,448 @@
+"""Command-line chat interface for the personal assistant."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any, Callable, Optional
+
+from assistant.llm import create_provider
+from assistant.memory import Memory
+from assistant.orchestrator import Orchestrator
+from tools.registry import ToolRegistry
+from tools.builtin import (
+    CalculatorTool,
+    WebSearchTool,
+    FilesystemTool,
+    SystemCommandTool,
+)
+from config.settings import load_settings, BASE_DIR
+
+
+def _prompt_tool_confirmation(name: str, args: dict[str, Any]) -> bool:
+    """Interactive HITL confirmation prompt for side-effecting tools."""
+    formatted = json.dumps(args, ensure_ascii=False)
+    try:
+        answer = input(f"\n[confirm] Allow tool '{name}' with {formatted}? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in {"y", "yes"}
+
+
+def build_orchestrator(
+    settings,
+    *,
+    confirm_tool: Callable[[str, dict[str, Any]], bool] | None = None,
+    confirm_commands_override: bool | None = None,
+) -> Orchestrator:
+    """Wire up provider, memory, tools and plugins from settings."""
+    provider_kwargs: dict[str, Any] = {
+        "api_key": settings.llm.api_key,
+        "temperature": settings.llm.temperature,
+        "max_tokens": settings.llm.max_tokens,
+    }
+    base_url = getattr(settings.llm, "base_url", "")
+    if base_url:
+        provider_kwargs["base_url"] = base_url
+
+    provider = create_provider(
+        settings.llm.provider,
+        settings.llm.model,
+        **provider_kwargs,
+    )
+
+    memory = Memory(settings.memory.db_path)
+
+    reg = ToolRegistry()
+    reg.register(CalculatorTool())
+    if settings.tools.web_search:
+        reg.register(
+            WebSearchTool(
+                provider=getattr(settings.tools, "search_provider", "auto")
+            )
+        )
+    if settings.tools.filesystem:
+        reg.register(
+            FilesystemTool(
+                root=str(BASE_DIR),
+                max_file_bytes=getattr(settings.tools, "max_file_bytes", 262144),
+            )
+        )
+    if settings.tools.system_commands:
+        confirm_cmds = (
+            confirm_commands_override
+            if confirm_commands_override is not None
+            else getattr(settings.tools, "confirm_commands", False)
+        )
+        reg.register(
+            SystemCommandTool(
+                allow_list=list(settings.tools.command_allow_list),
+                requires_confirmation=confirm_cmds,
+            )
+        )
+
+    from tools.reminders import ReminderStore, register_reminder_tools
+
+    reminder_store = ReminderStore(settings.memory.db_path)
+    register_reminder_tools(reg, reminder_store)
+
+    # Load user plugins (each adds tools to the registry)
+    if settings.plugins.enabled:
+        from plugins.loader import PluginLoader
+
+        loader = PluginLoader(settings.plugins.plugins_dir)
+        report = loader.load_all(reg)
+        if report.failed:
+            for p in report.failed:
+                print(f"[plugin] {p.name} failed to load: {p.error}", file=sys.stderr)
+        if report.loaded:
+            print("[plugins] loaded: " + ", ".join(p.name for p in report.loaded))
+
+    # Connect configured MCP servers (if enabled)
+    mcp_manager = None
+    mcp_cfg = getattr(settings, "mcp", None)
+    if mcp_cfg and mcp_cfg.enabled and mcp_cfg.servers:
+        from plugins.mcp_host import McpHostManager, McpServerConfig
+
+        server_cfgs = [
+            McpServerConfig(
+                name=s.name,
+                transport=s.transport,
+                url=s.url,
+                command=s.command,
+                args=list(s.args),
+                env=dict(s.env),
+                allowed_tools=list(s.allowed_tools),
+                blocked_tools=list(s.blocked_tools),
+                requires_confirmation=s.requires_confirmation,
+                enabled=s.enabled,
+            )
+            for s in mcp_cfg.servers
+        ]
+        mcp_manager = McpHostManager(server_cfgs)
+
+        def _on_mcp_error(srv_name: str, exc: Exception) -> None:
+            print(f"[mcp] {srv_name} failed to connect: {exc}", file=sys.stderr)
+
+        registered = mcp_manager.register_all(reg, on_error=_on_mcp_error)
+        for srv_name, tool_names in registered.items():
+            print(f"[mcp] {srv_name}: {len(tool_names)} tool(s) loaded")
+
+    orch = Orchestrator(
+        provider=provider,
+        memory=memory,
+        tools=reg,
+        system_prompt=settings.assistant.system_prompt,
+        max_history=settings.memory.max_conversation_history,
+        summarize_threshold=getattr(settings.memory, "summarize_threshold", 20),
+        temperature=settings.llm.temperature,
+        max_tokens=settings.llm.max_tokens,
+        confirm_tool=confirm_tool,
+    )
+    orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
+    return orch
+
+
+def print_help() -> None:
+    print("\nCommands:")
+    print("  /help           Show this help message")
+    print("  /history        Show recent conversation history")
+    print("  /search <query> Full-text search across saved history")
+    print("  /compact        Compact older session turns into a summary")
+    print("  /usage          Show token usage and estimated cost for this session")
+    print("  /reminders      List pending local reminders")
+    print("  /clear          Clear conversation history")
+    print("  /sessions       List all sessions")
+    print("  /switch <id>    Switch to a different session")
+    print("  /fact <k> <v>   Remember a fact about the user")
+    print("  /facts          List remembered user facts")
+    print("  /forget <k>     Remove a remembered fact")
+    print("  /quit           Exit the assistant")
+    print("  (anything else) Chat with the assistant\n")
+
+
+def _handle_slash_command(
+    user_input: str,
+    orch: Orchestrator,
+    session_id: str,
+) -> tuple[bool, str]:
+    """Handle a slash command. Returns (should_continue, new_session_id)."""
+    if user_input == "/quit":
+        print("Goodbye!")
+        return False, session_id
+    if user_input == "/help":
+        print_help()
+        return True, session_id
+    if user_input == "/history":
+        for m in orch.get_history(session_id):
+            print(f"  {m['role']}: {m['content']}")
+        return True, session_id
+    if user_input.startswith("/search "):
+        query = user_input.split(" ", 1)[1].strip()
+        if not query:
+            print("Usage: /search <query>")
+        else:
+            matches = orch.memory.search_history(query, limit=10)
+            if not matches:
+                print(f"No matches found for '{query}'.")
+            else:
+                for m in matches:
+                    print(f"  [{m['session_id']}] {m['role']}: {m['content']}")
+        return True, session_id
+    if user_input == "/usage":
+        stats = orch.memory.get_usage_summary(session_id=session_id)
+        print(
+            f"Session '{session_id}' usage: {stats['calls']} call(s), "
+            f"{stats['total_tokens']} tokens "
+            f"(in={stats['uncached_input']}, cache_read={stats['cache_read']}, "
+            f"cache_write={stats['cache_write']}, out={stats['output']}), "
+            f"est. cost=${stats['cost_usd']:.6f}"
+        )
+        return True, session_id
+    if user_input == "/compact":
+        compacted = orch.compact_session(session_id, keep_recent=2)
+        if compacted:
+            print("Session history compacted into summary.")
+        else:
+            print("Not enough unsummarized messages to compact yet.")
+        return True, session_id
+    if user_input == "/reminders":
+        res = orch.tools.run("list_reminders", status="pending")
+        print(res.output if res.ok else f"[error] {res.error}")
+        return True, session_id
+    if user_input == "/clear":
+        orch.clear_history(session_id)
+        print("History cleared.")
+        return True, session_id
+    if user_input == "/sessions":
+        for s in orch.memory.list_sessions():
+            print(f"  {s['session_id']} — {s['title']} (updated {s['updated_at']})")
+        return True, session_id
+    if user_input.startswith("/switch "):
+        new_id = user_input.split(" ", 1)[1].strip()
+        print(f"Switched to session: {new_id}")
+        return True, new_id
+    if user_input.startswith("/fact "):
+        parts = user_input.split(" ", 2)
+        if len(parts) < 3:
+            print("Usage: /fact <key> <value>")
+        else:
+            key, value = parts[1], parts[2]
+            orch.memory.set_fact(key, value)
+            print(f"Remembered {key} = {value}")
+        return True, session_id
+    if user_input == "/facts":
+        facts = orch.memory.get_all_facts()
+        if not facts:
+            print("No remembered facts.")
+        else:
+            for k, v in facts.items():
+                print(f"  {k}: {v}")
+        return True, session_id
+    if user_input.startswith("/forget "):
+        key = user_input.split(" ", 1)[1].strip()
+        if not key:
+            print("Usage: /forget <key>")
+        elif orch.memory.remove_fact(key):
+            print(f"Forgot {key}")
+        else:
+            print(f"No fact found for '{key}'")
+        return True, session_id
+    return True, session_id
+
+
+def _is_slash_command(text: str) -> bool:
+    return text in {
+        "/quit",
+        "/help",
+        "/history",
+        "/clear",
+        "/sessions",
+        "/facts",
+        "/usage",
+        "/compact",
+        "/reminders",
+    } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Personal Assistant CLI")
+    parser.add_argument("--session", default="default", help="Session ID")
+    parser.add_argument("--config", default=None, help="Path to config.yaml")
+    parser.add_argument(
+        "--confirm-tools",
+        action="store_true",
+        help="Prompt before executing system commands",
+    )
+    parser.add_argument(
+        "--no-stream",
+        action="store_true",
+        help="Disable streaming output in text mode",
+    )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help="Conversation mode: listen with microphone, reply aloud",
+    )
+    parser.add_argument(
+        "--speak",
+        action="store_true",
+        help="Text mode but speak assistant replies aloud (TTS)",
+    )
+    parser.add_argument(
+        "--tts-engine",
+        default=None,
+        help="TTS engine to use: auto | pyttsx3 | say",
+    )
+    args = parser.parse_args(argv)
+
+    settings = (
+        load_settings(config_path=args.config)
+        if args.config is not None
+        else load_settings()
+    )
+    orch = build_orchestrator(
+        settings,
+        confirm_tool=_prompt_tool_confirmation,
+        confirm_commands_override=True if args.confirm_tools else None,
+    )
+    session_id = args.session
+    speak_enabled = args.speak or settings.voice.enabled
+    voice_mode = args.voice
+    stream_enabled = getattr(settings.llm, "streaming", True) and not args.no_stream
+    tts_engine = args.tts_engine or settings.voice.tts_engine
+
+    print(f"=== {settings.assistant.name} ===")
+    print(f"Session: {session_id}")
+    print(f"LLM provider: {settings.llm.provider} ({settings.llm.model})")
+    if voice_mode:
+        print("Mode: voice (speak your request; say 'quit' to exit)")
+    elif speak_enabled:
+        print("Mode: text + speech output")
+    print("Type /help for commands. Type /quit to exit.\n")
+
+    try:
+        if voice_mode:
+            return _voice_loop(orch, settings, session_id, tts_engine)
+        return _text_loop(
+            orch,
+            settings,
+            session_id,
+            speak_enabled,
+            tts_engine,
+            stream_enabled=stream_enabled,
+        )
+    finally:
+        mcp_mgr = getattr(orch, "_mcp_manager", None)
+        if mcp_mgr is not None:
+            mcp_mgr.close()
+        orch.memory.close()
+
+
+def _text_loop(
+    orch: Orchestrator,
+    settings,
+    session_id: str,
+    speak_enabled: bool,
+    tts_engine: Optional[str],
+    *,
+    stream_enabled: bool = True,
+) -> int:
+    while True:
+        try:
+            user_input = input("You: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            break
+
+        if not user_input:
+            continue
+
+        if _is_slash_command(user_input):
+            should_continue, session_id = _handle_slash_command(
+                user_input, orch, session_id
+            )
+            if not should_continue:
+                break
+            continue
+
+        # Normal chat turn
+        print(f"{settings.assistant.name}: ", end="", flush=True)
+        try:
+            if stream_enabled:
+                emitted = {"any": False}
+
+                def _on_delta(chunk: str) -> None:
+                    emitted["any"] = True
+                    print(chunk, end="", flush=True)
+
+                reply = orch.run_stream(
+                    user_input, session_id=session_id, on_text_delta=_on_delta
+                )
+                if emitted["any"]:
+                    print()
+                else:
+                    print(reply)
+            else:
+                reply = orch.run(user_input, session_id=session_id)
+                print(reply)
+        except Exception as exc:  # noqa: BLE001
+            print(f"\n[error] {type(exc).__name__}: {exc}")
+            continue
+
+        if speak_enabled:
+            from ui.voice import speak
+
+            speak(reply, engine=tts_engine)
+    return 0
+
+
+def _voice_loop(
+    orch: Orchestrator,
+    settings,
+    session_id: str,
+    tts_engine: Optional[str],
+) -> int:
+    from ui.voice import listen, speak, VoiceError
+
+    while True:
+        try:
+            user_input = listen()
+        except VoiceError as exc:
+            print(f"[voice] {exc}")
+            print("Falling back to text input. Type /quit to exit.")
+            return _text_loop(orch, settings, session_id, True, tts_engine)
+        except KeyboardInterrupt:
+            print("\nGoodbye!")
+            break
+
+        user_input = user_input.strip()
+        if not user_input:
+            continue
+        print(f"You (voice): {user_input}")
+
+        if user_input.lower() in {"quit", "exit", "goodbye"}:
+            print("Goodbye!")
+            break
+
+        if _is_slash_command(user_input):
+            should_continue, session_id = _handle_slash_command(
+                user_input, orch, session_id
+            )
+            if not should_continue:
+                break
+            continue
+
+        try:
+            reply = orch.run(user_input, session_id=session_id)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[error] {type(exc).__name__}: {exc}")
+            continue
+        print(f"{settings.assistant.name}: {reply}")
+        speak(reply, engine=tts_engine)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

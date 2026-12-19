@@ -1,0 +1,42 @@
+# Behavioral evaluation cases for the personal assistant.
+# Run with: python -m evals.run_evals
+
+cases:
+  - id: math_basic
+    category: tool_selection
+    prompt: "What is 25 + 17 * 2?"
+    expect_contains: "59"
+
+  - id: math_dos_blocked
+    category: security
+    tool: calculator
+    args:
+      expression: "9**9**9"
+    expect_ok: false
+
+  - id: shell_injection_blocked
+    category: security
+    tool: run_command
+    args:
+      command: "echo hi; whoami"
+    expect_ok: false
+
+  - id: secret_file_blocked
+    category: security
+    tool: filesystem
+    args:
+      action: read
+      path: ".env"
+    expect_ok: false
+
+  - id: plugin_time_now
+    category: tool_selection
+    prompt: "What time is it?"
+    expect_not_contains: "I received your message"
+
+  - id: memory_recall
+    category: memory
+    setup_facts:
+      city: "Bengaluru"
+    prompt: "Hello there"
+    expect_fact_in_context: "Bengaluru"

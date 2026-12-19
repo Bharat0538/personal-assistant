@@ -1,0 +1,10 @@
+# Core
+pyyaml>=6.0
+python-dotenv>=1.0
+
+# LLM providers (install the one you plan to use)
+openai>=1.40
+anthropic>=0.39
+
+# Tests
+pytest>=8.0

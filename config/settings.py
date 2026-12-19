@@ -1,0 +1,258 @@
+"""Configuration loader for the personal assistant.
+
+Reads settings from config.yaml and .env (environment variables override YAML).
+Provides a single Settings object used by the rest of the assistant.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+from dotenv import load_dotenv
+
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+CONFIG_PATH = BASE_DIR / "config.yaml"
+ENV_PATH = BASE_DIR / ".env"
+
+
+@dataclass
+class LLMConfig:
+    provider: str = "openai"
+    model: str = "gpt-4o-mini"
+    temperature: float = 0.7
+    max_tokens: int = 1024
+    streaming: bool = True
+    api_key: str = ""
+    base_url: str = ""
+
+
+@dataclass
+class MemoryConfig:
+    db_path: str = "data/assistant.db"
+    max_conversation_history: int = 50
+    summarize_threshold: int = 20
+
+
+@dataclass
+class ToolsConfig:
+    web_search: bool = True
+    search_provider: str = "auto"  # auto | brave | tavily | ddg
+    filesystem: bool = True
+    system_commands: bool = True
+    confirm_commands: bool = False
+    max_file_bytes: int = 262144
+    command_allow_list: list[str] = field(default_factory=list)
+
+
+@dataclass
+class VoiceConfig:
+    enabled: bool = False
+    tts_engine: str = "auto"
+    stt_engine: str = "speechrecognition"
+
+
+@dataclass
+class PluginsConfig:
+    enabled: bool = True
+    plugins_dir: str = "plugins"
+
+
+@dataclass
+class McpServerEntry:
+    name: str
+    transport: str = "stdio"  # "stdio" | "http"
+    url: str = ""
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    allowed_tools: list[str] = field(default_factory=list)
+    blocked_tools: list[str] = field(default_factory=list)
+    requires_confirmation: bool = True
+    enabled: bool = True
+
+
+@dataclass
+class McpConfig:
+    enabled: bool = True
+    servers: list[McpServerEntry] = field(default_factory=list)
+
+
+@dataclass
+class AssistantConfig:
+    name: str = "Assistant"
+    system_prompt: str = (
+        "You are a helpful, capable personal assistant. "
+        "You can use tools to help the user. Be concise and friendly."
+    )
+
+
+@dataclass
+class Settings:
+    assistant: AssistantConfig = field(default_factory=AssistantConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
+    mcp: McpConfig = field(default_factory=McpConfig)
+
+    def __post_init__(self) -> None:
+        if not os.path.isabs(self.memory.db_path):
+            self.memory.db_path = str(BASE_DIR / self.memory.db_path)
+        if not os.path.isabs(self.plugins.plugins_dir):
+            self.plugins.plugins_dir = str(BASE_DIR / self.plugins.plugins_dir)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in override.items():
+        if (
+            key in result
+            and isinstance(result[key], dict)
+            and isinstance(value, dict)
+        ):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def load_settings(config_path: str | Path = CONFIG_PATH, env_path: str | Path = ENV_PATH) -> Settings:
+    """Load settings from YAML config + .env file.
+
+    Environment variables take precedence over YAML values.
+    """
+    load_dotenv(dotenv_path=env_path, override=False)
+
+    data: dict[str, Any] = {}
+    if Path(config_path).exists():
+        with open(config_path, "r", encoding="utf-8") as fh:
+            loaded = yaml.safe_load(fh) or {}
+        data = loaded
+
+    env_overrides: dict[str, Any] = {}
+    env_map = {
+        "ASSISTANT_NAME": ("assistant", "name"),
+        "ASSISTANT_SYSTEM_PROMPT": ("assistant", "system_prompt"),
+        "LLM_PROVIDER": ("llm", "provider"),
+        "LLM_MODEL": ("llm", "model"),
+        "LLM_TEMPERATURE": ("llm", "temperature"),
+        "LLM_MAX_TOKENS": ("llm", "max_tokens"),
+        "LLM_BASE_URL": ("llm", "base_url"),
+        "MEMORY_DB_PATH": ("memory", "db_path"),
+        "TOOLS_SEARCH_PROVIDER": ("tools", "search_provider"),
+    }
+    for env_var, (section, key) in env_map.items():
+        val = os.environ.get(env_var)
+        if val is not None:
+            env_overrides.setdefault(section, {})[key] = val
+
+    if env_overrides:
+        data = _deep_merge(data, env_overrides)
+
+    # Pick the API key that matches the configured provider only
+    provider = str(data.get("llm", {}).get("provider", "openai")).lower()
+    key_var = {
+        "openai": "OPENAI_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+        "gemini": "GEMINI_API_KEY",
+    }.get(provider)
+    if key_var and os.environ.get(key_var):
+        data.setdefault("llm", {})["api_key"] = os.environ[key_var]
+    elif provider == "gemini" and os.environ.get("GOOGLE_API_KEY"):
+        data.setdefault("llm", {})["api_key"] = os.environ["GOOGLE_API_KEY"]
+    elif os.environ.get("LLM_API_KEY"):
+        data.setdefault("llm", {})["api_key"] = os.environ["LLM_API_KEY"]
+
+    if provider == "ollama" and not data.get("llm", {}).get("base_url"):
+        if os.environ.get("OLLAMA_BASE_URL"):
+            data.setdefault("llm", {})["base_url"] = os.environ["OLLAMA_BASE_URL"]
+
+    return _dict_to_settings(data)
+
+
+def _dict_to_settings(data: dict[str, Any]) -> Settings:
+    assistant = AssistantConfig(
+        name=data.get("assistant", {}).get("name", "Assistant"),
+        system_prompt=data.get("assistant", {}).get(
+            "system_prompt",
+            "You are a helpful, capable personal assistant. "
+            "You can use tools to help the user. Be concise and friendly.",
+        ),
+    )
+    llm = LLMConfig(
+        provider=data.get("llm", {}).get("provider", "openai"),
+        model=data.get("llm", {}).get("model", "gpt-4o-mini"),
+        temperature=float(data.get("llm", {}).get("temperature", 0.7)),
+        max_tokens=int(data.get("llm", {}).get("max_tokens", 1024)),
+        streaming=bool(data.get("llm", {}).get("streaming", True)),
+        api_key=data.get("llm", {}).get("api_key", ""),
+        base_url=data.get("llm", {}).get("base_url", ""),
+    )
+    memory = MemoryConfig(
+        db_path=data.get("memory", {}).get("db_path", "data/assistant.db"),
+        max_conversation_history=int(
+            data.get("memory", {}).get("max_conversation_history", 50)
+        ),
+        summarize_threshold=int(
+            data.get("memory", {}).get("summarize_threshold", 20)
+        ),
+    )
+    tools = ToolsConfig(
+        web_search=bool(data.get("tools", {}).get("web_search", True)),
+        search_provider=str(data.get("tools", {}).get("search_provider", "auto")),
+        filesystem=bool(data.get("tools", {}).get("filesystem", True)),
+        system_commands=bool(data.get("tools", {}).get("system_commands", True)),
+        confirm_commands=bool(data.get("tools", {}).get("confirm_commands", False)),
+        max_file_bytes=int(data.get("tools", {}).get("max_file_bytes", 262144)),
+        command_allow_list=list(
+            data.get("tools", {}).get("command_allow_list", [])
+        ),
+    )
+    voice = VoiceConfig(
+        enabled=bool(data.get("voice", {}).get("enabled", False)),
+        tts_engine=data.get("voice", {}).get("tts_engine", "auto"),
+        stt_engine=data.get("voice", {}).get("stt_engine", "speechrecognition"),
+    )
+    plugins = PluginsConfig(
+        enabled=bool(data.get("plugins", {}).get("enabled", True)),
+        plugins_dir=data.get("plugins", {}).get("plugins_dir", "plugins"),
+    )
+    mcp_raw = data.get("mcp", {}) or {}
+    mcp_servers: list[McpServerEntry] = []
+    for srv in mcp_raw.get("servers", []) or []:
+        if not isinstance(srv, dict) or not srv.get("name"):
+            continue
+        mcp_servers.append(
+            McpServerEntry(
+                name=str(srv["name"]),
+                transport=str(srv.get("transport", srv.get("type", "stdio"))),
+                url=str(srv.get("url", "")),
+                command=str(srv.get("command", "")),
+                args=[str(a) for a in (srv.get("args") or [])],
+                env={str(k): str(v) for k, v in (srv.get("env") or {}).items()},
+                allowed_tools=[str(t) for t in (srv.get("allowed_tools") or [])],
+                blocked_tools=[str(t) for t in (srv.get("blocked_tools") or [])],
+                requires_confirmation=bool(srv.get("requires_confirmation", True)),
+                enabled=bool(srv.get("enabled", True)),
+            )
+        )
+    mcp = McpConfig(
+        enabled=bool(mcp_raw.get("enabled", True)),
+        servers=mcp_servers,
+    )
+
+    return Settings(
+        assistant=assistant,
+        llm=llm,
+        memory=memory,
+        tools=tools,
+        voice=voice,
+        plugins=plugins,
+        mcp=mcp,
+    )
