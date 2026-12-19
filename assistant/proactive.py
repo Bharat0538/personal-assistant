@@ -192,6 +192,12 @@ class Rule:
         quiet = str(d.get("quiet_hours", ""))
         if quiet:
             _parse_quiet(quiet)
+        say = str(d.get("say", ""))
+        if say:
+            try:
+                say.format_map(_SafeFormat(_SAMPLE_PAYLOAD))
+            except Exception as exc:  # noqa: BLE001 - any format error is a config error
+                raise ValueError(f"rule '{rid}': say template is invalid ({type(exc).__name__})") from exc
         group = str(d.get("group", ""))
         if not _GROUP_RE.match(group):
             raise ValueError(f"rule '{rid}': group must be up to 40 letters, digits, '_', '.' or '-'")
@@ -203,7 +209,7 @@ class Rule:
         return Rule(
             id=rid,
             on=str(d["on"]),
-            say=str(d.get("say", "")),
+            say=say,
             mode=mode,
             at=at,
             match=dict(d.get("match") or {}),
@@ -246,6 +252,9 @@ def in_quiet_hours(spec: str, now: datetime) -> bool:
 class _SafeFormat(dict):
     def __missing__(self, key: str) -> str:
         return "{" + key + "}"
+
+
+_SAMPLE_PAYLOAD = {"id": 0, "title": "sample", "due_at": "sample"}
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -556,7 +565,10 @@ class ProactiveEngine:
                 decision = self.decide(rule, event, now)
                 self._record(decision, event, now)
                 if decision.fired:
-                    self._dispatch(rule, event, now, decision)
+                    try:
+                        self._dispatch(rule, event, now, decision)
+                    except Exception as exc:  # noqa: BLE001 - one rule must not stop the others
+                        log.warning("proactive rule %s failed: %s", rule.id, type(exc).__name__)
                     fired.append(rule.id)
         return fired
 
@@ -568,11 +580,15 @@ class ProactiveEngine:
 
     def _dispatch(self, rule: Rule, event: Event, now: datetime, decision: Decision) -> None:
         values = {k: sanitize_text(v) for k, v in event.payload.items()}
-        text = rule.say.format_map(_SafeFormat(values)) if rule.say else rule.id
         mode = decision.mode
-        if decision.reason == DOWNGRADED:
-            text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
         try:
+            try:
+                text = rule.say.format_map(_SafeFormat(values)) if rule.say else rule.id
+            except Exception:  # noqa: BLE001 - a bad template must not abort the turn
+                self._say("Error", f"rule '{rule.id}' has an invalid message template", rule)
+                return
+            if decision.reason == DOWNGRADED:
+                text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
             if mode == ACT:
                 try:
                     self.run_tool(rule.tool, rule.args)  # type: ignore[misc]

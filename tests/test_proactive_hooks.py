@@ -93,6 +93,22 @@ def test_rule_rejects_invalid_priority():
         Rule.from_dict({"id": "r", "on": "E", "priority": "urgent"})
 
 
+def test_rule_rejects_a_malformed_say_template():
+    with pytest.raises(ValueError, match="say template"):
+        Rule.from_dict({"id": "r", "on": "E", "say": "hi {0}"})
+
+
+def test_bad_template_does_not_stop_later_rules_on_the_same_event():
+    bad = Rule(id="bad", on="E", say="hi {0}")  # built in code, so from_dict did not vet it
+    good = Rule.from_dict({"id": "good", "on": "E", "say": "ok"})
+    sent: list[tuple[str, str]] = []
+    eng = ProactiveEngine([bad, good], lambda t, m: sent.append((t, m)))
+    assert eng.handle(Event("E")) == ["bad", "good"]
+    assert ("Error", "rule 'bad' has an invalid message template") in sent
+    assert ("Assistant", "ok") in sent
+    assert eng._fired_today["bad"][1] == 1  # counted, so a broken rule does not retry every tick
+
+
 def test_rule_rejects_malformed_quiet_hours():
     with pytest.raises(ValueError, match="quiet_hours"):
         Rule.from_dict({"id": "r", "on": "E", "quiet_hours": "22-07"})
