@@ -13,6 +13,7 @@ tools.registry.Tool) so the assistant can use them.
 from __future__ import annotations
 
 import importlib.util
+import sys
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,7 +60,7 @@ class PluginLoader:
         return sorted(
             p
             for p in self.plugins_dir.glob("*.py")
-            if p.name not in {"__init__.py", "loader.py"}
+            if p.name not in {"__init__.py", "loader.py", "mcp_host.py"}
             and not p.name.startswith("_")
         )
 
@@ -79,7 +80,13 @@ class PluginLoader:
             if spec is None or spec.loader is None:
                 return PluginInfo(name=name, path=str(path), loaded=False, error="Could not create import spec")
             module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)  # type: ignore[union-attr]
+            # Dataclasses (and typing helpers) look the module up in sys.modules.
+            sys.modules[spec.name] = module
+            try:
+                spec.loader.exec_module(module)  # type: ignore[union-attr]
+            except BaseException:
+                sys.modules.pop(spec.name, None)
+                raise
 
             register = getattr(module, "register", None)
             if not callable(register):

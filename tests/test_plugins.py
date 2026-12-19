@@ -80,3 +80,15 @@ def test_example_plugin_loads(tmp_path):
     assert any(p.name == "example_plugin" for p in report.loaded)
     assert "time_now" in reg.list_tools()
     assert "word_count" in reg.list_tools()
+
+
+def test_real_plugins_dir_loads_without_failures():
+    from pathlib import Path
+
+    from plugins.loader import PluginLoader
+    from tools.registry import ToolRegistry
+
+    reg = ToolRegistry()
+    report = PluginLoader(Path(__file__).resolve().parents[1] / "plugins").load_all(reg)
+    assert not report.failed, str(report)
+    assert "list_screens" in reg.list_tools()
