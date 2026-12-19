@@ -149,6 +149,25 @@ def build_orchestrator(
         for srv_name, tool_names in registered.items():
             print(f"[mcp] {srv_name}: {len(tool_names)} tool(s) loaded")
 
+    proactive_runner = None
+    if settings.proactive.enabled:
+        from assistant.proactive import EventBus, ProactiveEngine, ProactiveRunner, Rule
+        from tools.reminders import send_desktop_notification
+
+        engine = ProactiveEngine(
+            [Rule.from_dict(r) for r in settings.proactive.rules],
+            send_desktop_notification,
+            run_tool=lambda name, args: reg.run(name, **args),
+            act_tools=set(settings.proactive.act_tools),
+            tool_requires_confirmation=lambda n: (
+                (t := reg.get(n)) is None or t.requires_confirmation
+            ),
+        )
+        bus = EventBus()
+        engine.attach(bus)
+        proactive_runner = ProactiveRunner(bus, settings.proactive.interval_s)
+        proactive_runner.start()
+
     orch = Orchestrator(
         provider=provider,
         memory=memory,
@@ -162,6 +181,7 @@ def build_orchestrator(
     )
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
     orch._ledger = provider.ledger  # type: ignore[attr-defined]
+    orch._proactive = proactive_runner  # type: ignore[attr-defined]
     return orch
 
 

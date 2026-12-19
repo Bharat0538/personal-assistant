@@ -92,6 +92,14 @@ class PrivacyConfig:
 
 
 @dataclass
+class ProactiveConfig:
+    enabled: bool = False
+    interval_s: float = 30.0
+    act_tools: list[str] = field(default_factory=list)  # tools allowed to run unattended
+    rules: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class AssistantConfig:
     name: str = "Assistant"
     system_prompt: str = (
@@ -110,6 +118,7 @@ class Settings:
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
 
     def __post_init__(self) -> None:
         if not os.path.isabs(self.memory.db_path):
@@ -269,6 +278,14 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         allowed_providers=[str(x).lower() for x in (priv.get("allowed_providers") or [])],
     )
 
+    pro = data.get("proactive", {}) or {}
+    proactive = ProactiveConfig(
+        enabled=bool(pro.get("enabled", False)),
+        interval_s=float(pro.get("interval_s", 30)),
+        act_tools=[str(t) for t in (pro.get("act_tools") or [])],
+        rules=[r for r in (pro.get("rules") or []) if isinstance(r, dict)],
+    )
+
     return Settings(
         assistant=assistant,
         llm=llm,
@@ -278,4 +295,5 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         plugins=plugins,
         mcp=mcp,
         privacy=privacy,
+        proactive=proactive,
     )

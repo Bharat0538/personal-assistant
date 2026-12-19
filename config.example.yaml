@@ -47,6 +47,18 @@ privacy:
   ledger: true              # log per-request egress metadata (never content); see /privacy
   # allowed_providers: [anthropic]   # optional allow-list in cloud mode
 
+proactive:
+  enabled: false            # opt in. Rules fire on events; default mode is notify.
+  interval_s: 30
+  act_tools: []             # tools allowed to run unattended (never ones needing confirmation)
+  rules: []
+  # - id: morning
+  #   on: TimeTick
+  #   at: "08:30"
+  #   say: "Good morning - check /reminders"
+  #   quiet_hours: "22:00-07:00"
+  #   max_per_day: 1
+
 plugins:
   enabled: true
   plugins_dir: plugins
