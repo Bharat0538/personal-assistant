@@ -611,3 +611,29 @@ def test_tool_error_notice_hides_raw_exception_text():
     assert [t for t, _ in sent] == ["Error"]
     assert "sk-live" not in sent[0][1] and "/Users/" not in sent[0][1]
     assert "RuntimeError" in sent[0][1]
+
+
+def test_run_tool_runs_outside_the_engine_lock():
+    import threading
+
+    holder: dict = {}
+    seen: list[bool] = []
+
+    def run_tool(name, args):
+        def probe():
+            got = holder["eng"]._lock.acquire(timeout=0.5)
+            seen.append(got)
+            if got:
+                holder["eng"]._lock.release()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join(2.0)
+        return ToolResult(ok=True)
+
+    rule = Rule.from_dict({"id": "r", "on": "TimeTick", "mode": "act", "tool": "time_now"})
+    eng = ProactiveEngine([rule], lambda t, m: None, run_tool=run_tool,
+                          act_tools={"time_now"}, tool_requires_confirmation=lambda n: False)
+    holder["eng"] = eng
+    eng.handle(Event("TimeTick"))
+    assert seen == [True]
