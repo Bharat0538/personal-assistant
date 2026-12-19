@@ -624,11 +624,11 @@ class ProactiveEngine:
             try:
                 result = self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
             except Exception as exc:  # noqa: BLE001 - a failing tool must not retry every tick
-                self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(exc, 120)}", rule)
+                # Fixed text only: the exception's message can contain paths or secrets.
+                self._say("Error", f"{text} -> '{rule.tool}' failed ({type(exc).__name__})", rule)
             else:
                 if getattr(result, "ok", True) is False:
-                    reason = getattr(result, "error", "") or "the tool reported a failure"
-                    self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(reason, 120)}", rule)
+                    self._say("Error", f"{text} -> '{rule.tool}' failed (tool reported an error)", rule)
                 else:
                     self._say("Done", f"{text} -> ran {rule.tool}", rule)
         elif mode == ASK:

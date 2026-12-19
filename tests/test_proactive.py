@@ -155,7 +155,8 @@ def test_raising_act_tool_notifies_and_still_counts_the_firing():
         tool_requires_confirmation=lambda n: False,
     )
     eng.handle(Event("TimeTick"))  # must not raise
-    assert any("tool exploded" in m for _, m in sent)
+    assert any(t == "Error" for t, _ in sent)  # the Error notice is sent
+    assert not any("tool exploded" in m for _, m in sent)  # raw exception text is not echoed
     assert eng._fired_today["r"][1] == 1
     assert eng._last_fired["r"] == T0
     # The failing rule is counted, so the daily cap applies instead of retrying forever.

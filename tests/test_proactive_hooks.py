@@ -498,7 +498,8 @@ def test_tool_result_with_ok_false_is_reported_as_error_not_done():
     )
     eng.handle(Event("TimeTick"))
     assert [t for t, _ in sent] == ["Error"]
-    assert "disk full" in sent[0][1] and "\x07" not in sent[0][1]
+    assert "tool reported an error" in sent[0][1]
+    assert "disk" not in sent[0][1]  # raw tool error text is not echoed
 
 
 def test_existing_db_without_proactive_tables_migrates_and_reopens(tmp_path):
@@ -595,3 +596,18 @@ def test_two_consecutive_identical_skips_produce_one_row(tmp_path):
     eng.handle(Event("TimeTick"))
     assert [r["reason_code"] for r in store.recent_decisions(10)] == ["quiet_hours"]
     store.close()
+
+
+def test_tool_error_notice_hides_raw_exception_text():
+    secret = "/Users/alice/.ssh/id_rsa sk-live-ABCDEF123456"
+
+    def boom(name, args):
+        raise RuntimeError(secret)
+
+    rule = {"id": "r", "on": "TimeTick", "mode": "act", "tool": "time_now", "say": "x"}
+    eng, sent, _ = make([rule], run_tool=boom, act_tools={"time_now"},
+                        tool_requires_confirmation=lambda n: False)
+    eng.handle(Event("TimeTick"))
+    assert [t for t, _ in sent] == ["Error"]
+    assert "sk-live" not in sent[0][1] and "/Users/" not in sent[0][1]
+    assert "RuntimeError" in sent[0][1]
