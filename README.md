@@ -40,7 +40,8 @@ the whole flow first. Plug in OpenAI or Anthropic when you're ready.
 - **Plugins & MCP v2** — drop a `.py` file in `plugins/` or connect external MCP servers via `plugins/mcp_host.py`
 - **Reminders & Local Web UI** — SQLite reminders (`create_reminder`, `list_reminders`, `cancel_reminder`, `/reminders`) with macOS notifications, plus a loopback-only FastAPI + SSE Web UI (`ui/web.py`)
 - **Voice** — optional modern local STT (`mlx-whisper`, `faster-whisper`, `sounddevice`) and TTS (`kokoro-onnx`, `piper-tts`, `pyttsx3`, macOS `say`)
-- **Packaging & Evals** — PEP 621 `pyproject.toml`, 102 pytest tests, and a declarative behavioral/security eval runner (`python -m evals.run_evals`)
+- **Packaging & Evals** — PEP 621 `pyproject.toml`, a pytest suite, and a declarative behavioral/security eval runner (`python -m evals.run_evals`)
+- **Self-check** — `python main.py --doctor` verifies Python, provider key names (never values), database, FTS5, plugins, and the command allow-list, with a fix hint for each problem
 
 ## Quick start
 
@@ -87,6 +88,7 @@ python main.py --confirm-tools         # prompt [y/N] before running shell comma
 python main.py --speak                 # text input, spoken replies (TTS)
 python main.py --voice                 # microphone input + spoken replies
 python main.py --tts-engine say        # auto | pyttsx3 | say (macOS)
+python main.py --doctor                # check the local setup; exit 1 on any FAIL
 ```
 
 Slash commands:
@@ -192,7 +194,7 @@ personal-assistant/
 ├── ui/
 │   ├── cli.py                  # text & voice CLI + HITL prompts
 │   └── voice.py                # STT/TTS helpers
-├── tests/                      # 86 pytest unit & security regression tests
+├── tests/                      # pytest unit & security regression tests
 ├── data/                       # runtime SQLite DB (gitignored)
 └── conftest.py                 # pytest sys.path setup
 ```
@@ -236,14 +238,32 @@ fails to import is reported on stderr and skipped without breaking the app.
 
 ```bash
 .venv/bin/python -m pytest -q
-# 102 passed
+# all tests pass
 
 .venv/bin/python -m evals.run_evals
-# 6/6 behavioral & security evals passed
+# prints a JSON report; exits non-zero if any behavioral or security eval fails
 ```
+
+CI runs both commands on Python 3.11 and 3.13 (`.github/workflows/ci.yml`).
 
 The tests use the mock/scripted providers and temporary SQLite databases — no
 network, no API key needed.
+
+## What leaves your computer
+
+Prompts go only to the LLM provider you configure. The default `mock` provider keeps
+everything on your machine, and so does a local `ollama` server.
+
+| Provider / feature | What is sent off your machine | Leaves your computer? |
+|---|---|---|
+| `mock` (default) | Nothing | No |
+| `ollama` | Chat messages, history, facts and tool results, sent to `llm.base_url` (defaults to `localhost`) | No, unless `base_url` points at another host |
+| `openai` | Each turn's messages: system prompt, recent history, summaries, remembered facts, and tool results you asked for | Yes |
+| `anthropic` | Same as `openai` | Yes |
+| `gemini` | Same as `openai` | Yes |
+| `web_search` (if enabled) | Your search query, sent to Brave, Tavily or DuckDuckGo depending on `tools.search_provider` | Yes |
+| MCP servers (if configured) | Arguments the model passes to that server's tools | Depends on the server |
+| Calculator, filesystem, reminders, allow-listed commands | Nothing | No |
 
 ## Safety notes
 
@@ -266,6 +286,8 @@ network, no API key needed.
 - **[PROJECT_PLAN.md](PROJECT_PLAN.md)** — Full architecture, late-2026 R&D
   decisions (LLM SDKs, MCP v2, SQLite hybrid memory, modern Apple Silicon voice
   pipeline), and OWASP 2026 threat model.
+- **[SECURITY.md](SECURITY.md)** — how to report a vulnerability and what the project guarantees
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — setup, tests, and the one-test-per-bug rule
 - **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** — Phased roadmap
   tracking completed hardening (Phases 1–2) and upcoming milestones (streaming,
   Gemini/Ollama providers, token accounting, MCP v2 host, reminders, Rich CLI,
