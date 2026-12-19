@@ -45,6 +45,13 @@ def _parse_due_at(due_at: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+_OSASCRIPT_NOTIFY = (
+    "on run argv\n"
+    "display notification (item 1 of argv) with title (item 2 of argv)\n"
+    "end run"
+)
+
+
 def send_desktop_notification(title: str, message: str) -> bool:
     """Send a local desktop notification (macOS terminal-notifier -> osascript)."""
     if platform.system() == "Darwin":
@@ -57,14 +64,10 @@ def send_desktop_notification(title: str, message: str) -> bool:
             )
             return True
         if shutil.which("osascript"):
-            safe_title = title.replace('"', '\\"')
-            safe_msg = message.replace('"', '\\"')
+            # title/message go in as argv items, never interpolated into the script,
+            # so quotes, backslashes or newlines cannot break out of the AppleScript.
             subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    f'display notification "{safe_msg}" with title "{safe_title}"',
-                ],
+                ["osascript", "-e", _OSASCRIPT_NOTIFY, message, title],
                 shell=False,
                 check=False,
                 timeout=10,
