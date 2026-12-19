@@ -7,6 +7,7 @@ import json
 import sys
 from typing import Any, Callable, Optional
 
+from assistant.doctor import format_report, has_failures, run_doctor
 from assistant.llm import create_provider
 from assistant.memory import Memory
 from assistant.orchestrator import Orchestrator
@@ -295,6 +296,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=None,
         help="TTS engine to use: auto | pyttsx3 | say",
     )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Check the local setup (Python, provider key names, DB, FTS5, plugins) and exit",
+    )
     args = parser.parse_args(argv)
 
     settings = (
@@ -302,6 +308,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.config is not None
         else load_settings()
     )
+    if args.doctor:
+        results = run_doctor(settings)
+        print(format_report(results))
+        return 1 if has_failures(results) else 0
+
     orch = build_orchestrator(
         settings,
         confirm_tool=_prompt_tool_confirmation,
