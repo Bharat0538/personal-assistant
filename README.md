@@ -47,7 +47,7 @@ the whole flow first. Plug in OpenAI or Anthropic when you're ready.
 Requires Python 3.11+ (developed on 3.14).
 
 ```bash
-cd personal-assitant
+cd personal-assistant
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -169,7 +169,7 @@ Environment variables read by the loader:
 ### Project layout
 
 ```
-personal-assitant/
+personal-assistant/
 ├── main.py                     # entry point -> ui.cli.main
 ├── config.yaml                 # behavior config
 ├── .env.example                # secrets template (copy to .env)
