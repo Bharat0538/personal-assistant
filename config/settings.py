@@ -110,6 +110,14 @@ class RoutingConfig:
 
 
 @dataclass
+class IntegrationsConfig:
+    homeassistant_enabled: bool = False          # registers ha_get_state / ha_call_service
+    homeassistant_url: str = ""                  # loopback unless homeassistant_allow_remote
+    homeassistant_token_env: str = "HOME_ASSISTANT_TOKEN"  # NAME of the env var, never the token
+    homeassistant_allow_remote: bool = False
+
+
+@dataclass
 class AssistantConfig:
     name: str = "Assistant"
     system_prompt: str = (
@@ -130,6 +138,7 @@ class Settings:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
     routing: RoutingConfig = field(default_factory=RoutingConfig)
+    integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
 
     def __post_init__(self) -> None:
         if not os.path.isabs(self.memory.db_path):
@@ -300,6 +309,15 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         rules=[r for r in (pro.get("rules") or []) if isinstance(r, dict)],
     )
 
+    integ_raw = data.get("integrations", {}) or {}
+    ha_raw = integ_raw.get("homeassistant", {}) or {}
+    integrations = IntegrationsConfig(
+        homeassistant_enabled=bool(ha_raw.get("enabled", False)),
+        homeassistant_url=str(ha_raw.get("url", "")),
+        homeassistant_token_env=str(ha_raw.get("token_env", "HOME_ASSISTANT_TOKEN")),
+        homeassistant_allow_remote=bool(ha_raw.get("allow_remote", False)),
+    )
+
     routing_raw = data.get("routing", {}) or {}
     routing = RoutingConfig(
         instant=bool(routing_raw.get("instant", True)),
@@ -318,4 +336,5 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         privacy=privacy,
         proactive=proactive,
         routing=routing,
+        integrations=integrations,
     )

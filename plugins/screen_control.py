@@ -133,10 +133,31 @@ def _load_aliases(config_path: Path | None = None) -> dict[str, Any]:
     return screens if isinstance(screens, dict) else {}
 
 
+def _load_exclude_apps(config_path: Path | None = None) -> list[str]:
+    path = config_path or (BASE_DIR / "config.yaml")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    raw = data.get("screen_exclude_apps") or []
+    return [str(a) for a in raw] if isinstance(raw, list) else []
+
+
 class ScreenService:
-    def __init__(self, runner: Runner = _default_runner, aliases: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        runner: Runner = _default_runner,
+        aliases: dict[str, Any] | None = None,
+        exclude_apps: list[str] | None = None,
+    ):
         self._run = runner
         self.aliases = _load_aliases() if aliases is None else aliases
+        excl = _load_exclude_apps() if exclude_apps is None else exclude_apps
+        self.exclude_apps = {a.strip().lower() for a in excl if a and a.strip()}
+
+    def is_excluded(self, app: str | None) -> bool:
+        """Apps on the exclude list (e.g. password managers, banking) are never moved or opened."""
+        return bool(app) and app.strip().lower() in self.exclude_apps
 
     def list_screens(self) -> list[Screen]:
         if sys.platform != "darwin":
@@ -147,6 +168,8 @@ class ScreenService:
         return _to_top_left(json.loads(proc.stdout))
 
     def open_on_screen(self, screen: Screen, app: str | None, url: str | None) -> None:
+        if self.is_excluded(app):
+            raise RuntimeError(f"{app} is on the screen-control exclude list")
         argv = ["open"]
         if app:
             argv += ["-a", app]
@@ -160,6 +183,8 @@ class ScreenService:
             self.move_window(app, screen)
 
     def move_window(self, app: str, screen: Screen) -> None:
+        if self.is_excluded(app):
+            raise RuntimeError(f"{app} is on the screen-control exclude list")
         # Offset slightly so the title bar stays below the menu bar.
         px, py = screen.x + 40, screen.y + 60
         proc = self._run(["osascript", "-e", _AS_MOVE_WINDOW, app, str(px), str(py)])

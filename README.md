@@ -329,3 +329,21 @@ everything on your machine, and so does a local `ollama` server.
   a tool before its arguments are complete would run side effects before the HITL check, so the
   safe version is deferred until the provider layer exposes per-call argument completion events.
 
+## Integrations and reach (Phase 6)
+
+All off by default.
+
+- **Home Assistant** (`integrations.homeassistant`): `ha_get_state` reads one entity (output is
+  treated as untrusted). `ha_call_service` changes state, always asks for confirmation, and only
+  touches `light`, `switch`, `fan`, `media_player` and `scene`. Locks, alarms and scripts are out
+  of reach. The client refuses non-loopback hosts unless `allow_remote: true`, follows no
+  redirects and ignores proxies. The token is read from the env var named in `token_env` and is
+  never printed.
+- **Calendar / mail**: read-only tools (`calendar_events`, `mail_search`) over source interfaces
+  with no write methods. They register only when a source is supplied in code. Real sources still
+  need connecting (see "needs human" in the Phase 6 report).
+- **MCP server** (`python main.py --mcp-server`): exposes the tool registry over stdio JSON-RPC.
+  Tools that require confirmation are hidden and refused, because an MCP client cannot approve
+  a HITL prompt. Untrusted output stays wrapped. Repeated identical calls are blocked.
+- **Screen exclude list** (`screen_exclude_apps`): excluded apps are never opened or moved.
+

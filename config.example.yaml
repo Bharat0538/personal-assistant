@@ -66,6 +66,16 @@ routing:
   decider: off        # off | rules | model  (rules: skip tools for small talk)
   latency: false      # record per-stage latency; view with /latency
 
+integrations:
+  homeassistant:
+    enabled: false                       # registers ha_get_state (read) and ha_call_service (HITL-confirmed)
+    url: http://localhost:8123           # loopback only unless allow_remote is true
+    token_env: HOME_ASSISTANT_TOKEN      # name of the env var holding the long-lived token (set it in .env)
+    allow_remote: false
+
+# Screen-control apps that the assistant must never open or move (case-insensitive).
+screen_exclude_apps: []
+
 plugins:
   enabled: true
   plugins_dir: plugins

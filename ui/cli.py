@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any, Callable, Optional
 
@@ -187,6 +188,19 @@ def build_orchestrator(
         engine.attach(bus)
         proactive_runner = ProactiveRunner(bus, settings.proactive.interval_s)
         proactive_runner.start()
+    integ = getattr(settings, "integrations", None)
+    if integ is not None and integ.homeassistant_enabled and integ.homeassistant_url:
+        from tools.homeassistant import HttpHAClient, register_home_assistant
+
+        token = os.environ.get(integ.homeassistant_token_env, "")
+        try:
+            ha_client = HttpHAClient(
+                integ.homeassistant_url, token, allow_remote=integ.homeassistant_allow_remote
+            )
+            register_home_assistant(reg, ha_client)
+        except ValueError as exc:
+            print(f"[homeassistant] not registered: {exc}", file=sys.stderr)
+
     from assistant.clocks import LatencyRecorder
     from assistant.decider import ModelDecider, RuleDecider
     from assistant.instant import match_instant
@@ -405,6 +419,24 @@ def _is_slash_command(text: str) -> bool:
     } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))
 
 
+def _run_mcp_server(settings) -> int:
+    import contextlib
+
+    from assistant.mcp_server import McpServer, serve_stdio
+
+    # Setup prints (plugin/MCP status) must not pollute the protocol on stdout.
+    with contextlib.redirect_stdout(sys.stderr):
+        orch = build_orchestrator(settings, confirm_tool=None)
+    try:
+        serve_stdio(McpServer(orch.tools), sys.stdin, sys.stdout)
+    finally:
+        mgr = getattr(orch, "_mcp_manager", None)
+        if mgr is not None:
+            mgr.close()
+        orch.memory.close()
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Personal Assistant CLI")
     parser.add_argument("--session", default="default", help="Session ID")
@@ -439,6 +471,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Check the local setup (Python, provider key names, DB, FTS5, plugins) and exit",
     )
+    parser.add_argument(
+        "--mcp-server",
+        action="store_true",
+        help="Serve this assistant's tools over MCP (stdio). Confirmation-gated tools are not exposed.",
+    )
     args = parser.parse_args(argv)
 
     settings = (
@@ -450,6 +487,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         results = run_doctor(settings)
         print(format_report(results))
         return 1 if has_failures(results) else 0
+
+    if args.mcp_server:
+        return _run_mcp_server(settings)
 
     orch = build_orchestrator(
         settings,
