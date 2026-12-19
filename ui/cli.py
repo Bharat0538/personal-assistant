@@ -431,7 +431,6 @@ _REASON_TEXT = {
     "quiet_hours": "inside quiet_hours",
     "cooldown": "inside cooldown_s",
     "daily_cap": "max_per_day reached today",
-    "digest_only": "two dismissals: digest only",
     "min_gap": "min_gap_s shared with the rule's group",
     "expired": "event was older than expires_s",
     "missing_source": "a required source is not available",
@@ -478,12 +477,12 @@ def _triggers_command(orch: Orchestrator, arg: str) -> None:
                 notes = []
                 if r["muted_until"]:
                     notes.append(f"muted until {r['muted_until'][:16]}")
-                if r["digest_only"]:
-                    notes.append("digest only")
+                if r["dismissals"]:
+                    notes.append(f"dismissed {r['dismissals']:g} in 7 days")
                 print(
                     f"  {r['id']:<16} {'on' if r['enabled'] else 'off':<4} mode={r['mode']} "
                     f"priority={r['priority']} fired_today={r['fired_today']} "
-                    f"last={(r['last_fired'] or '-')[:16]} dismissals={r['dismissals']:g}"
+                    f"last={(r['last_fired'] or '-')[:16]}"
                     + (f" [{'; '.join(notes)}]" if notes else "")
                 )
         elif sub == "why":

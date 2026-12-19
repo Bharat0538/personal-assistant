@@ -146,7 +146,7 @@ def test_restart_keeps_anti_nag_counters(tmp_path):
 
     store2 = ProactiveStore(db)
     eng2, sent2, _ = make([{"id": "r", "on": "E", "max_per_day": 99}], store=store2)
-    assert eng2._dismissals["r"] == 2
+    assert eng2.rule_status()[0]["dismissals"] == 2.0
     eng2.dismiss("r")  # third dismissal across the restart mutes the rule
     assert eng2.handle(Event("E")) == []
     assert eng2.recent_decisions(1)[0]["reason_code"] == "muted"
@@ -269,22 +269,36 @@ def test_unknown_feedback_action_is_rejected():
         feedback(bus, "r", "loved")
 
 
-def test_two_dismissals_move_the_rule_to_digest_only():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+def test_two_dismissals_still_deliver_the_next_message():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "say": "stretch now"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
-    assert eng.handle(Event("E")) == []
-    assert eng.recent_decisions(1)[0]["reason_code"] == "digest_only"
+    assert eng.handle(Event("E")) == ["r"]
+    assert ("Assistant", "stretch now") in sent
 
 
-def test_digest_only_is_explained_exactly_once():
+def test_two_dismissals_explain_once_and_keep_delivering():
     eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     for _ in range(3):
         eng.handle(Event("E"))
-    explanations = [m for _, m in sent if "stop pinging" in m]
-    assert explanations == ["I'll stop pinging you about stretch; /triggers to change."]
+    explanations = [m for _, m in sent if "dismissed stretch" in m]
+    assert len(explanations) == 1
+    assert eng.recent_decisions(1)[0]["reason_code"] == "fired"
+
+
+def test_dismissal_older_than_seven_days_no_longer_counts():
+    clock = {"now": T0}
+    eng, sent, _, bus = wired(
+        [{"id": "r", "on": "E", "max_per_day": 99, "say": "ping"}], clock=clock
+    )
+    feedback(bus, "r", "dismissed")
+    clock["now"] = T0 + timedelta(days=8)
+    feedback(bus, "r", "dismissed")  # only this one is live: no explanation, no mute
+    assert not [m for _, m in sent if "dismissed" in m or m.startswith("Muted")]
+    assert eng.handle(Event("E")) == ["r"]
+    assert eng.rule_status()[0]["dismissals"] == 1.0
 
 
 def test_three_dismissals_mute_the_rule_and_explain_once():

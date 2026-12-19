@@ -19,6 +19,7 @@ Design rules (see docs/CODEBASE_REVIEW.md, "Event and hook design"):
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -37,7 +38,8 @@ _MODES = {NOTIFY, ASK, ACT}
 PRIORITIES = ("low", "normal", "high")
 DISMISS_LIMIT = 3  # dismissals before a rule is muted
 SUPPRESS_DAYS = 7
-DIGEST_LIMIT = 2  # dismissals before a rule moves to digest-only
+DIGEST_LIMIT = 2  # live dismissals before the user is told once that the rule is being watched
+DISMISS_WINDOW_DAYS = 7  # dismissals older than this stop counting
 IGNORED_WEIGHT = 0.5  # an ignored notification counts as half a dismissal
 DEFAULT_SOURCES = frozenset({"clock", "reminders"})
 WHY_FOOTER = "why: rule {rule} \u00b7 /triggers"
@@ -50,7 +52,6 @@ MUTED = "muted"
 QUIET = "quiet_hours"
 COOLDOWN = "cooldown"
 DAILY_CAP = "daily_cap"
-DIGEST_ONLY = "digest_only"
 MIN_GAP = "min_gap"
 EXPIRED = "expired"
 MISSING_SOURCE = "missing_source"
@@ -277,7 +278,7 @@ class ProactiveEngine:
         self._lock = threading.RLock()
         self._last_fired: dict[str, datetime] = {}
         self._fired_today: dict[str, tuple[str, int]] = {}  # rule -> (date, count)
-        self._dismissals: dict[str, float] = defaultdict(float)
+        self._dismiss_events: dict[str, list[tuple[datetime, float]]] = defaultdict(list)
         self._suppressed_until: dict[str, datetime] = {}
         self._at_done: dict[str, str] = {}  # rule -> date already fired for `at`
         self._off: set[str] = set()  # rules switched off with /triggers off
@@ -298,7 +299,10 @@ class ProactiveEngine:
                 self._last_fired[rid] = datetime.fromisoformat(row["last_fired"])
             if row.get("fired_day"):
                 self._fired_today[rid] = (row["fired_day"], int(row["fired_today"]))
-            self._dismissals[rid] = float(row.get("dismissals") or 0.0)
+            self._dismiss_events[rid] = [
+                (datetime.fromisoformat(t), float(w))
+                for t, w in json.loads(row.get("dismiss_events") or "[]")
+            ]
             if row.get("suppressed_until"):
                 self._suppressed_until[rid] = datetime.fromisoformat(row["suppressed_until"])
             if row.get("at_done"):
@@ -320,7 +324,9 @@ class ProactiveEngine:
                 "last_fired": _iso(self._last_fired.get(rid)),
                 "fired_day": day,
                 "fired_today": count,
-                "dismissals": float(self._dismissals.get(rid, 0.0)),
+                "dismiss_events": json.dumps(
+                    [[t.isoformat(), w] for t, w in self._dismiss_events.get(rid, [])]
+                ),
                 "suppressed_until": _iso(self._suppressed_until.get(rid)),
                 "at_done": self._at_done.get(rid, ""),
                 "enabled": 0 if rid in self._off else 1,
@@ -353,48 +359,71 @@ class ProactiveEngine:
 
     # -- anti-nag -------------------------------------------------------- #
     def dismiss(self, rule_id: str) -> None:
-        self._add_dismissal(rule_id, 1.0)
+        with self._lock:
+            msgs = self._add_dismissal(rule_id, 1.0)
+        self._emit(msgs)
+
+    def _emit(self, msgs: list[tuple[str, str]]) -> None:
+        for title, text in msgs:
+            self.notify(title, text)
 
     def _label(self, rid: str) -> str:
         rule = self.rules.get(rid)
         return sanitize_text((rule.why if rule and rule.why else rid), 80)
 
-    def _add_dismissal(self, rid: str, weight: float) -> None:
-        with self._lock:
-            self._dismissals[rid] += weight
-            if self._dismissals[rid] >= DISMISS_LIMIT:
-                self._suppressed_until[rid] = self.clock() + timedelta(days=SUPPRESS_DAYS)
-                self._dismissals[rid] = 0.0
-                until_key = self._suppressed_until[rid].isoformat()
-                if self._mute_explained.get(rid) != until_key:
-                    self._mute_explained[rid] = until_key
-                    self.notify(
+    def _live_dismissals(self, rid: str, now: datetime) -> float:
+        """Sum of dismissal weights from the last DISMISS_WINDOW_DAYS days; older ones are pruned."""
+        cutoff = now - timedelta(days=DISMISS_WINDOW_DAYS)
+        kept = [(t, w) for t, w in self._dismiss_events.get(rid, []) if t >= cutoff]
+        self._dismiss_events[rid] = kept
+        return sum(w for _, w in kept)
+
+    def _add_dismissal(self, rid: str, weight: float) -> list[tuple[str, str]]:
+        """Record a dismissal and return the explanations to send once the lock is released."""
+        now = self.clock()
+        msgs: list[tuple[str, str]] = []
+        self._dismiss_events[rid].append((now, weight))
+        total = self._live_dismissals(rid, now)
+        if total >= DISMISS_LIMIT:
+            self._suppressed_until[rid] = now + timedelta(days=SUPPRESS_DAYS)
+            self._dismiss_events[rid] = []
+            until_key = self._suppressed_until[rid].isoformat()
+            if self._mute_explained.get(rid) != until_key:
+                self._mute_explained[rid] = until_key
+                msgs.append(
+                    (
                         "Assistant",
                         f"Muted {self._label(rid)} for {SUPPRESS_DAYS} days; "
                         f"/triggers unmute {rid} to change.",
                     )
-            elif self._dismissals[rid] >= DIGEST_LIMIT and rid not in self._digest_explained:
-                self._digest_explained.add(rid)
-                self.notify(
-                    "Assistant",
-                    f"I'll stop pinging you about {self._label(rid)}; /triggers to change.",
                 )
-            self._persist(rid)
+        elif total >= DIGEST_LIMIT and rid not in self._digest_explained:
+            self._digest_explained.add(rid)
+            msgs.append(
+                (
+                    "Assistant",
+                    f"You've dismissed {self._label(rid)} twice. I'll keep it on; "
+                    "/triggers can mute it or turn it off.",
+                )
+            )
+        self._persist(rid)
+        return msgs
 
-    def _apply_feedback(self, event: Event) -> None:
+    def _apply_feedback(self, event: Event) -> list[tuple[str, str]]:
         rid = str(event.payload.get("rule_id", ""))
         action = str(event.payload.get("action", ""))
         if rid not in self.rules:
-            return
+            return []
         if action == "acted":
-            with self._lock:
-                self._dismissals[rid] = 0.0
-                self._persist(rid)
-        elif action == "dismissed":
-            self._add_dismissal(rid, 1.0)
-        elif action == "ignored":
-            self._add_dismissal(rid, IGNORED_WEIGHT)
+            self._dismiss_events[rid] = []
+            self._persist(rid)
+            return []
+        if action == "dismissed":
+            return self._add_dismissal(rid, 1.0)
+        if action == "ignored":
+            return self._add_dismissal(rid, IGNORED_WEIGHT)
         # "snoozed" changes state only through snooze(), which carries the duration.
+        return []
 
     # -- user controls (state only, never config files) ------------------ #
     def _require(self, rid: str) -> None:
@@ -417,7 +446,7 @@ class ProactiveEngine:
         with self._lock:
             self._require(rule_id)
             self._suppressed_until.pop(rule_id, None)
-            self._dismissals[rule_id] = 0.0
+            self._dismiss_events[rule_id] = []
             self._persist(rule_id)
 
     def set_enabled(self, rule_id: str, enabled: bool) -> None:
@@ -439,7 +468,7 @@ class ProactiveEngine:
                 rid = rule.id
                 day, count = self._fired_today.get(rid, ("", 0))
                 until = self._suppressed_until.get(rid)
-                dismissals = float(self._dismissals.get(rid, 0.0))
+                dismissals = self._live_dismissals(rid, now)
                 out.append(
                     {
                         "id": rid,
@@ -450,7 +479,6 @@ class ProactiveEngine:
                         "last_fired": _iso(self._last_fired.get(rid)),
                         "muted_until": _iso(until) if until and until > now else None,
                         "dismissals": dismissals,
-                        "digest_only": dismissals >= DIGEST_LIMIT,
                     }
                 )
             return out
@@ -489,8 +517,6 @@ class ProactiveEngine:
         day, count = self._fired_today.get(rid, ("", 0))
         if day == now.date().isoformat() and count >= rule.max_per_day:
             return skip(DAILY_CAP)
-        if self._dismissals.get(rid, 0.0) >= DIGEST_LIMIT:
-            return skip(DIGEST_ONLY)
         if rule.requires and not set(rule.requires) <= self.sources:
             return skip(MISSING_SOURCE)
         if rule.group and rule.min_gap_s:
@@ -517,7 +543,9 @@ class ProactiveEngine:
     def handle(self, event: Event) -> list[str]:
         """Process one event; returns ids of rules that fired."""
         if event.type == "UserFeedback":
-            self._apply_feedback(event)
+            with self._lock:
+                msgs = self._apply_feedback(event)
+            self._emit(msgs)
             return []
         now = event.ts or self.clock()
         fired: list[str] = []
