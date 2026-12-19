@@ -29,6 +29,31 @@ def is_allowed_origin(origin: str | None) -> bool:
     return parsed.scheme in {"http", "https"} and parsed.hostname in LOOPBACK_HOSTS
 
 
+def is_allowed_host(host: str | None) -> bool:
+    """Return True only for a loopback Host header (any port). Blocks DNS rebinding."""
+    if not host:
+        return False
+    value = host.strip()
+    if value.startswith("["):
+        end = value.find("]")
+        name = value[1:end] if end != -1 else ""
+    elif value.count(":") == 1:
+        name = value.split(":", 1)[0]
+    else:
+        name = value
+    return name in LOOPBACK_HOSTS
+
+
+SECURITY_HEADERS = {
+    # Inline script and style are needed by the single-file page below.
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
 def format_sse_event(event: str, data: dict[str, Any]) -> str:
     """Format a Server-Sent Event frame."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -126,9 +151,21 @@ INDEX_HTML = """<!doctype html>
       if (!q) return;
       const res = await fetch('/api/search?q=' + encodeURIComponent(q));
       const data = await res.json();
-      searchResEl.innerHTML = (data.results || [])
-        .map(r => `<div style="margin-bottom:6px"><b>[${r.session_id}]</b> ${r.content}</div>`)
-        .join('') || 'No matches.';
+      const results = data.results || [];
+      searchResEl.textContent = '';
+      if (!results.length) {
+        searchResEl.textContent = 'No matches.';
+        return;
+      }
+      for (const r of results) {
+        const row = document.createElement('div');
+        row.style.marginBottom = '6px';
+        const tag = document.createElement('b');
+        tag.textContent = '[' + r.session_id + ']';
+        row.appendChild(tag);
+        row.appendChild(document.createTextNode(' ' + r.content));
+        searchResEl.appendChild(row);
+      }
     });
 
     document.getElementById('chat-form').addEventListener('submit', async (e) => {
@@ -176,7 +213,7 @@ def create_web_app(orch: Orchestrator, settings: Any = None) -> Any:
     """Build a FastAPI application wired to the Orchestrator and Memory."""
     try:
         from fastapi import FastAPI, HTTPException, Request
-        from fastapi.responses import HTMLResponse, StreamingResponse
+        from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
     except ImportError as exc:  # pragma: no cover - optional dep
         raise ImportError(
             "FastAPI is required for the Web UI. Install it with: pip install 'fastapi>=0.115' 'uvicorn>=0.32'"
@@ -187,6 +224,22 @@ def create_web_app(orch: Orchestrator, settings: Any = None) -> Any:
     def _guard_origin(request: Request) -> None:
         if not is_allowed_origin(request.headers.get("origin")):
             raise HTTPException(status_code=403, detail="Cross-origin request blocked")
+
+    @app.middleware("http")
+    async def _security_middleware(request: Request, call_next: Any) -> Any:
+        # Host check first: a rebinding page reaches us with a foreign Host header.
+        if not is_allowed_host(request.headers.get("host")):
+            response = JSONResponse({"detail": "Host not allowed"}, status_code=403)
+        elif (request.url.path == "/api" or request.url.path.startswith("/api/")) and not (
+            is_allowed_origin(request.headers.get("origin"))
+        ):
+            # Origin guard for every /api route, GET included.
+            response = JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+        else:
+            response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -202,7 +255,8 @@ def create_web_app(orch: Orchestrator, settings: Any = None) -> Any:
 
     @app.get("/api/search")
     def search(q: str = "", limit: int = 10) -> dict[str, Any]:
-        return {"query": q, "results": orch.memory.search_history(q, limit=limit)}
+        bounded = max(1, min(limit, 50))
+        return {"query": q, "results": orch.memory.search_history(q, limit=bounded)}
 
     @app.get("/api/facts")
     def facts() -> dict[str, Any]:
