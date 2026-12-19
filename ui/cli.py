@@ -242,6 +242,12 @@ def build_orchestrator(
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
     orch._ledger = provider.ledger  # type: ignore[attr-defined]
     orch._proactive = proactive_runner  # type: ignore[attr-defined]
+    # Reminders were stored but never fired; start the poller here so CLI and web both get it.
+    from tools.reminders import ReminderScheduler
+
+    reminder_scheduler = ReminderScheduler(reminder_store)
+    reminder_scheduler.start()
+    orch._reminder_scheduler = reminder_scheduler  # type: ignore[attr-defined]
     return orch
 
 
@@ -436,6 +442,7 @@ def _run_mcp_server(settings) -> int:
     try:
         serve_stdio(McpServer(orch.tools), sys.stdin, sys.stdout)
     finally:
+        stop_reminder_scheduler(orch)
         mgr = getattr(orch, "_mcp_manager", None)
         if mgr is not None:
             mgr.close()
@@ -529,10 +536,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             stream_enabled=stream_enabled,
         )
     finally:
+        stop_reminder_scheduler(orch)
         mcp_mgr = getattr(orch, "_mcp_manager", None)
         if mcp_mgr is not None:
             mcp_mgr.close()
         orch.memory.close()
+
+
+def stop_reminder_scheduler(orch: Orchestrator) -> None:
+    """Stop the reminder poller started by build_orchestrator, if any."""
+    sched = getattr(orch, "_reminder_scheduler", None)
+    if sched is not None:
+        sched.stop()
 
 
 def _text_loop(

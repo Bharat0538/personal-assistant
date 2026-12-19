@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from assistant.orchestrator import Orchestrator
 from config.settings import load_settings
-from ui.cli import build_orchestrator
+from ui.cli import build_orchestrator, stop_reminder_scheduler
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -313,6 +313,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         uvicorn.run(app, host=args.host, port=args.port)
     finally:
+        stop_reminder_scheduler(orch)
         orch.memory.close()
     return 0
 
