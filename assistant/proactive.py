@@ -189,21 +189,27 @@ class ProactiveEngine:
             if not ok:
                 mode = NOTIFY  # downgrade: never act outside the allow-list / HITL gate
                 text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
-        if mode == ACT:
-            self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
-            self.notify("Done", f"{text} -> ran {rule.tool}")
-        elif mode == ASK:
-            self.pending_asks.append({"rule": rule.id, "text": text})
-            self.notify("Question", text)
-        else:
-            self.notify("Assistant", text)
-
-        self._last_fired[rule.id] = now
-        day, count = self._fired_today.get(rule.id, ("", 0))
-        today = now.date().isoformat()
-        self._fired_today[rule.id] = (today, count + 1 if day == today else 1)
-        if rule.at:
-            self._at_done[rule.id] = today
+        try:
+            if mode == ACT:
+                try:
+                    self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
+                except Exception as exc:  # noqa: BLE001 - a failing tool must not retry every tick
+                    self.notify("Error", f"{text} -> '{rule.tool}' failed: {exc}")
+                else:
+                    self.notify("Done", f"{text} -> ran {rule.tool}")
+            elif mode == ASK:
+                self.pending_asks.append({"rule": rule.id, "text": text})
+                self.notify("Question", text)
+            else:
+                self.notify("Assistant", text)
+        finally:
+            # Always count the firing, even if dispatch raised, so anti-nag limits hold.
+            self._last_fired[rule.id] = now
+            day, count = self._fired_today.get(rule.id, ("", 0))
+            today = now.date().isoformat()
+            self._fired_today[rule.id] = (today, count + 1 if day == today else 1)
+            if rule.at:
+                self._at_done[rule.id] = today
 
 
 class ProactiveRunner:

@@ -141,3 +141,23 @@ def test_config_parses_and_off_by_default():
     assert _dict_to_settings({}).proactive.enabled is False
     s = _dict_to_settings({"proactive": {"enabled": True, "rules": [{"id": "a", "on": "E"}]}})
     assert s.proactive.enabled and s.proactive.rules[0]["id"] == "a"
+
+
+def test_raising_act_tool_notifies_and_still_counts_the_firing():
+    def boom(name, args):
+        raise RuntimeError("tool exploded")
+
+    rule = {"id": "r", "on": "E", "mode": "act", "tool": "time_now", "say": "morning"}
+    eng, sent, clock = make(
+        [rule],
+        run_tool=boom,
+        act_tools={"time_now"},
+        tool_requires_confirmation=lambda n: False,
+    )
+    eng.handle(Event("E"))  # must not raise
+    assert any("tool exploded" in m for _, m in sent)
+    assert eng._fired_today["r"][1] == 1
+    assert eng._last_fired["r"] == T0
+    # The failing rule is counted, so the daily cap applies instead of retrying forever.
+    eng.handle(Event("E"))
+    assert eng._fired_today["r"][1] == 2
