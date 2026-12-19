@@ -214,3 +214,35 @@ def test_cloud_mode_still_loads_plugins(tmp_path, monkeypatch):
     )
     build_orchestrator(s)
     assert len(calls) == 1
+
+
+def test_build_orchestrator_llm_facts_refuse_cloud_provider_in_local_only(tmp_path):
+    """auto_facts='llm' must not fall back to the raw cloud provider under local_only."""
+    from config.settings import _dict_to_settings
+    from ui.cli import build_orchestrator
+
+    s = _dict_to_settings(
+        {
+            "llm": {"provider": "openai", "model": "gpt-4o-mini", "api_key": "x"},
+            "memory": {"db_path": str(tmp_path / "f.db"), "auto_facts": "llm"},
+            "privacy": {"mode": "local_only"},
+        }
+    )
+    with pytest.raises(EgressBlocked):
+        build_orchestrator(s)
+
+
+def test_build_orchestrator_llm_facts_use_guarded_provider_when_local(tmp_path):
+    from config.settings import _dict_to_settings
+    from ui.cli import build_orchestrator
+
+    s = _dict_to_settings(
+        {
+            "llm": {"provider": "mock", "model": "mock-model"},
+            "memory": {"db_path": str(tmp_path / "g.db"), "auto_facts": "llm"},
+            "privacy": {"mode": "local_only"},
+            "plugins": {"enabled": False},
+        }
+    )
+    orch = build_orchestrator(s)
+    assert isinstance(orch.fact_extractor.provider, PrivacyGuardedProvider)
