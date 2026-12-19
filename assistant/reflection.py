@@ -60,24 +60,45 @@ def list_open_loops(memory: Memory) -> list[dict[str, Any]]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def _merge_duplicate_facts(memory: Memory) -> list[str]:
-    """Keep the most recently updated key for each (case-insensitive) value."""
+def _norm_key(key: str) -> str:
+    """Normalise a fact key for comparison: lowercase, letters and digits only."""
+    return re.sub(r"[\W_]", "", key.lower())
+
+
+def _merge_duplicate_facts(memory: Memory, now: datetime | None = None) -> list[str]:
+    """Archive older facts whose value duplicates a newer fact, nothing is deleted.
+
+    For each (case-insensitive) value, the most recently updated key is kept. An
+    older fact is moved into `archived_facts` and removed from `user_facts` only
+    when its key normalises to the same name as the kept key (e.g. `Home_City`
+    vs `homecity`). Facts with distinct keys that merely share a value are left
+    alone. Returns the archived keys.
+    """
+    archived_at = _as_utc(now or datetime.now(timezone.utc)).isoformat()
     with memory._lock:
         cur = memory._conn.cursor()
         cur.execute("SELECT key, value, updated_at FROM user_facts")
         rows = [dict(r) for r in cur.fetchall()]
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        groups.setdefault(r["value"].strip().lower(), []).append(r)
-    removed: list[str] = []
-    for members in groups.values():
-        if len(members) < 2:
-            continue
-        members.sort(key=lambda r: r["updated_at"], reverse=True)
-        for stale in members[1:]:
-            if memory.remove_fact(stale["key"]):
-                removed.append(stale["key"])
-    return removed
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            groups.setdefault(r["value"].strip().lower(), []).append(r)
+        archived: list[str] = []
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            members.sort(key=lambda r: r["updated_at"], reverse=True)
+            kept_norm = _norm_key(members[0]["key"])
+            for stale in members[1:]:
+                if _norm_key(stale["key"]) != kept_norm:
+                    continue
+                cur.execute(
+                    "INSERT INTO archived_facts (key, value, archived_at) VALUES (?, ?, ?)",
+                    (stale["key"], stale["value"], archived_at),
+                )
+                cur.execute("DELETE FROM user_facts WHERE key = ?", (stale["key"],))
+                archived.append(stale["key"])
+        memory._conn.commit()
+    return archived
 
 
 def _expire_facts(memory: Memory, now: datetime, ttl_days: int) -> list[str]:
@@ -130,6 +151,6 @@ def nightly_reflection(memory: Memory, now: datetime, *, ttl_days: int = 0) -> d
         "day": day,
         "messages": len(todays),
         "open_loops_added": new_loops,
-        "facts_merged": _merge_duplicate_facts(memory),
+        "facts_archived": _merge_duplicate_facts(memory, now_utc),
         "facts_expired": _expire_facts(memory, now_utc, ttl_days),
     }

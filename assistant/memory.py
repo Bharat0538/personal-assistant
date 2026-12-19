@@ -127,6 +127,15 @@ class Memory:
             )
             cur.execute(
                 """
+                CREATE TABLE IF NOT EXISTS archived_facts (
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    archived_at TEXT NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
                     title TEXT,

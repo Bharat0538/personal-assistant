@@ -360,7 +360,7 @@ def _handle_slash_command(
         print(
             f"Reflection for {rep['day']}: {rep['messages']} message(s), "
             f"{rep['open_loops_added']} new open loop(s), "
-            f"merged facts: {rep['facts_merged'] or 'none'}, "
+            f"archived facts: {rep['facts_archived'] or 'none'}, "
             f"expired facts: {rep['facts_expired'] or 'none'}"
         )
         return True, session_id

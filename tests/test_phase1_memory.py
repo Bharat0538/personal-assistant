@@ -193,12 +193,25 @@ def test_reflection_is_idempotent_for_open_loops(mem):
     assert len(list_open_loops(mem)) == 1
 
 
-def test_reflection_merges_duplicate_fact_values_keeping_newest(mem):
-    mem.set_fact("city", "Pune")
-    mem.set_fact("location", "pune")
+def test_reflection_keeps_distinct_keys_with_equal_values(mem):
+    mem.set_fact("home_city", "Pune")
+    mem.set_fact("birth_city", "Pune")
     rep = nightly_reflection(mem, FIXED_NOW)
-    assert len(rep["facts_merged"]) == 1
-    assert len(mem.get_all_facts()) == 1
+    assert rep["facts_archived"] == []
+    assert mem.get_fact("home_city") == "Pune"
+    assert mem.get_fact("birth_city") == "Pune"
+    assert len(mem.get_all_facts()) == 2
+
+
+def test_reflection_archives_same_normalised_key_keeping_newest(mem):
+    mem.set_fact("home_city", "Pune")
+    mem.set_fact("homecity", "pune")
+    rep = nightly_reflection(mem, FIXED_NOW)
+    assert len(rep["facts_archived"]) == 1
+    assert mem.get_all_facts() == {"homecity": "pune"}
+    archived = mem._conn.execute("SELECT key, value FROM archived_facts").fetchall()
+    assert [(r["key"], r["value"]) for r in archived] == [("home_city", "Pune")]
+    assert rep["facts_archived"] == ["home_city"]
 
 
 def test_reflection_expires_stale_facts_with_ttl(mem):
