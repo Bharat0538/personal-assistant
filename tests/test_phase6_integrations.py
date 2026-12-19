@@ -246,3 +246,30 @@ def test_integrations_defaults_are_off():
     assert s.integrations.homeassistant_token_env == "HOME_ASSISTANT_TOKEN"
     s2 = _dict_to_settings({"integrations": {"homeassistant": {"enabled": True, "url": "http://localhost:8123"}}})
     assert s2.integrations.homeassistant_enabled and s2.integrations.homeassistant_url
+
+
+class _RunCommandTool(Tool):
+    """Stands in for run_command, which has requires_confirmation=False by default."""
+
+    def __init__(self):
+        super().__init__(name="run_command", description="run", parameters={"type": "object", "properties": {}})
+        self.ran = 0
+
+    def run(self, **kwargs):
+        self.ran += 1
+        return ToolResult(ok=True, output="ran")
+
+
+def test_run_command_hidden_and_refused_over_mcp_even_when_confirmed_allowed():
+    reg = ToolRegistry()
+    shell = _RunCommandTool()
+    reg.register(shell)
+    reg.register(_UntrustedTool())
+    for allow in (False, True):
+        srv = McpServer(reg, allow_confirmed=allow)
+        names = [t["name"] for t in srv.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
+        assert "run_command" not in names
+        res = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                          "params": {"name": "run_command", "arguments": {"command": "ls"}}})
+        assert res["result"]["isError"] is True
+    assert shell.ran == 0

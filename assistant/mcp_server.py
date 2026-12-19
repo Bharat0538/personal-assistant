@@ -21,6 +21,10 @@ from tools.registry import ToolRegistry
 
 PROTOCOL_VERSION = "2024-11-05"
 
+# Tools that are never exposed over MCP, even with allow_confirmed=True. run_command
+# executes host commands with no HITL prompt available to an MCP client.
+MCP_DENIED_TOOLS = frozenset({"run_command"})
+
 
 class McpServer:
     def __init__(
@@ -38,6 +42,8 @@ class McpServer:
         self._seen: set[tuple[str, str]] = set()
 
     def _exposed(self, tool: Any) -> bool:
+        if tool.name in MCP_DENIED_TOOLS:
+            return False
         return self.allow_confirmed or not tool.requires_confirmation
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
