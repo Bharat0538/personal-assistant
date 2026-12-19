@@ -85,27 +85,32 @@ def test_event_template_values_are_sanitised_before_display():
 # -- rule validation ------------------------------------------------------------ #
 
 
+def test_rule_rejects_an_event_type_outside_the_catalogue():
+    with pytest.raises(ValueError, match="unknown event type"):
+        Rule.from_dict({"id": "r", "on": "CalendarChanged"})
+
+
 def test_rule_rejects_unknown_keys():
     with pytest.raises(ValueError, match="unknown key"):
-        Rule.from_dict({"id": "r", "on": "E", "cooldown": 5})
+        Rule.from_dict({"id": "r", "on": "TimeTick", "cooldown": 5})
 
 
 def test_rule_rejects_invalid_priority():
     with pytest.raises(ValueError, match="priority"):
-        Rule.from_dict({"id": "r", "on": "E", "priority": "urgent"})
+        Rule.from_dict({"id": "r", "on": "TimeTick", "priority": "urgent"})
 
 
 def test_rule_rejects_a_malformed_say_template():
     with pytest.raises(ValueError, match="say template"):
-        Rule.from_dict({"id": "r", "on": "E", "say": "hi {0}"})
+        Rule.from_dict({"id": "r", "on": "TimeTick", "say": "hi {0}"})
 
 
 def test_bad_template_does_not_stop_later_rules_on_the_same_event():
-    bad = Rule(id="bad", on="E", say="hi {0}")  # built in code, so from_dict did not vet it
-    good = Rule.from_dict({"id": "good", "on": "E", "say": "ok"})
+    bad = Rule(id="bad", on="TimeTick", say="hi {0}")  # built in code, so from_dict did not vet it
+    good = Rule.from_dict({"id": "good", "on": "TimeTick", "say": "ok"})
     sent: list[tuple[str, str]] = []
     eng = ProactiveEngine([bad, good], lambda t, m: sent.append((t, m)))
-    assert eng.handle(Event("E")) == ["bad", "good"]
+    assert eng.handle(Event("TimeTick")) == ["bad", "good"]
     assert ("Error", "rule 'bad' has an invalid message template") in sent
     assert ("Assistant", "ok") in sent
     assert eng._fired_today["bad"][1] == 1  # counted, so a broken rule does not retry every tick
@@ -113,14 +118,14 @@ def test_bad_template_does_not_stop_later_rules_on_the_same_event():
 
 def test_rule_rejects_malformed_quiet_hours():
     with pytest.raises(ValueError, match="quiet_hours"):
-        Rule.from_dict({"id": "r", "on": "E", "quiet_hours": "22-07"})
+        Rule.from_dict({"id": "r", "on": "TimeTick", "quiet_hours": "22-07"})
 
 
 def test_rule_accepts_new_fields():
     rule = Rule.from_dict(
         {
             "id": "r",
-            "on": "E",
+            "on": "TimeTick",
             "priority": "high",
             "group": "prep",
             "min_gap_s": 300,
@@ -137,17 +142,17 @@ def test_rule_accepts_new_fields():
 
 
 def test_decide_is_pure_and_reports_quiet_hours():
-    eng, sent, _ = make([{"id": "r", "on": "E", "quiet_hours": "07:00-09:00"}])
-    decision = eng.decide(eng.rules["r"], Event("E"), T0)
+    eng, sent, _ = make([{"id": "r", "on": "TimeTick", "quiet_hours": "07:00-09:00"}])
+    decision = eng.decide(eng.rules["r"], Event("TimeTick"), T0)
     assert decision.reason == "quiet_hours" and not decision.fired
     assert sent == [] and eng._fired_today == {}
 
 
 def test_act_downgrade_is_logged_with_reason_code(tmp_path):
     store = ProactiveStore(tmp_path / "log.db")
-    rule = {"id": "r", "on": "E", "mode": "act", "tool": "run_command"}
+    rule = {"id": "r", "on": "TimeTick", "mode": "act", "tool": "run_command"}
     eng, sent, _ = make([rule], store=store)
-    eng.handle(Event("E"))
+    eng.handle(Event("TimeTick"))
     row = store.recent_decisions(1)[0]
     assert row["reason_code"] == "downgraded" and row["decision"] == "fire"
     assert "not allowed" in sent[0][1]
@@ -157,16 +162,16 @@ def test_act_downgrade_is_logged_with_reason_code(tmp_path):
 def test_restart_keeps_anti_nag_counters(tmp_path):
     db = tmp_path / "state.db"
     store = ProactiveStore(db)
-    eng, _, _ = make([{"id": "r", "on": "E", "max_per_day": 99}], store=store)
+    eng, _, _ = make([{"id": "r", "on": "TimeTick", "max_per_day": 99}], store=store)
     eng.dismiss("r")
     eng.dismiss("r")
     store.close()
 
     store2 = ProactiveStore(db)
-    eng2, sent2, _ = make([{"id": "r", "on": "E", "max_per_day": 99}], store=store2)
+    eng2, sent2, _ = make([{"id": "r", "on": "TimeTick", "max_per_day": 99}], store=store2)
     assert eng2.rule_status()[0]["dismissals"] == 2.0
     eng2.dismiss("r")  # third dismissal across the restart mutes the rule
-    assert eng2.handle(Event("E")) == []
+    assert eng2.handle(Event("TimeTick")) == []
     assert eng2.recent_decisions(1)[0]["reason_code"] == "muted"
     store2.close()
 
@@ -175,14 +180,14 @@ def test_restart_keeps_cooldown_state(tmp_path):
     db = tmp_path / "cool.db"
     clock = {"now": T0}
     store = ProactiveStore(db)
-    eng, _, _ = make([{"id": "r", "on": "E", "cooldown_s": 600}], store=store, clock=clock)
-    assert eng.handle(Event("E"))
+    eng, _, _ = make([{"id": "r", "on": "TimeTick", "cooldown_s": 600}], store=store, clock=clock)
+    assert eng.handle(Event("TimeTick"))
     store.close()
 
     store2 = ProactiveStore(db)
     clock["now"] = T0 + timedelta(seconds=60)
-    eng2, _, _ = make([{"id": "r", "on": "E", "cooldown_s": 600}], store=store2, clock=clock)
-    assert eng2.handle(Event("E")) == []  # still inside the cooldown after restart
+    eng2, _, _ = make([{"id": "r", "on": "TimeTick", "cooldown_s": 600}], store=store2, clock=clock)
+    assert eng2.handle(Event("TimeTick")) == []  # still inside the cooldown after restart
     assert eng2.recent_decisions(1)[0]["reason_code"] == "cooldown"
     store2.close()
 
@@ -207,8 +212,8 @@ def test_decision_log_has_reason_codes_and_no_payload_text(tmp_path):
 
 
 def test_expired_event_is_dropped_as_stale():
-    eng, sent, clock = make([{"id": "r", "on": "E", "expires_s": 60}])
-    old = Event("E", {}, ts=T0 - timedelta(seconds=120))
+    eng, sent, clock = make([{"id": "r", "on": "TimeTick", "expires_s": 60}])
+    old = Event("TimeTick", {}, ts=T0 - timedelta(seconds=120))
     assert eng.handle(old) == []
     assert eng.recent_decisions(1)[0]["reason_code"] == "expired"
     assert sent == []
@@ -216,30 +221,30 @@ def test_expired_event_is_dropped_as_stale():
 
 def test_group_min_gap_spaces_rules_that_share_a_group():
     rules = [
-        {"id": "a", "on": "E", "group": "prep", "min_gap_s": 300},
-        {"id": "b", "on": "F", "group": "prep", "min_gap_s": 300},
+        {"id": "a", "on": "TimeTick", "group": "prep", "min_gap_s": 300},
+        {"id": "b", "on": "ReminderDue", "group": "prep", "min_gap_s": 300},
     ]
     eng, sent, clock = make(rules)
-    assert eng.handle(Event("E")) == ["a"]
-    assert eng.handle(Event("F")) == []  # b waits for the shared group gap
+    assert eng.handle(Event("TimeTick")) == ["a"]
+    assert eng.handle(Event("ReminderDue")) == []  # b waits for the shared group gap
     assert eng.recent_decisions(1)[0]["reason_code"] == "min_gap"
     clock["now"] = T0 + timedelta(seconds=301)
-    assert eng.handle(Event("F")) == ["b"]
+    assert eng.handle(Event("ReminderDue")) == ["b"]
 
 
 def test_requires_unknown_source_is_skipped():
-    eng, sent, _ = make([{"id": "r", "on": "E", "requires": ["calendar"]}])
-    assert eng.handle(Event("E")) == []
+    eng, sent, _ = make([{"id": "r", "on": "TimeTick", "requires": ["calendar"]}])
+    assert eng.handle(Event("TimeTick")) == []
     assert eng.recent_decisions(1)[0]["reason_code"] == "missing_source"
 
 
 def test_footer_is_appended_only_when_enabled():
-    eng, sent, _ = make([{"id": "r", "on": "E", "say": "hi"}], footer=True)
-    eng.handle(Event("E"))
+    eng, sent, _ = make([{"id": "r", "on": "TimeTick", "say": "hi"}], footer=True)
+    eng.handle(Event("TimeTick"))
     assert sent[0][1] == "hi\nwhy: rule r \u00b7 /triggers"
 
-    eng_off, sent_off, _ = make([{"id": "r", "on": "E", "say": "hi"}], footer=False)
-    eng_off.handle(Event("E"))
+    eng_off, sent_off, _ = make([{"id": "r", "on": "TimeTick", "say": "hi"}], footer=False)
+    eng_off.handle(Event("TimeTick"))
     assert sent_off[0][1] == "hi"
 
 
@@ -282,25 +287,25 @@ def wired(rules, *, footer=False, clock=None):
 
 
 def test_unknown_feedback_action_is_rejected():
-    eng, _, _, bus = wired([{"id": "r", "on": "E"}])
+    eng, _, _, bus = wired([{"id": "r", "on": "TimeTick"}])
     with pytest.raises(ValueError):
         feedback(bus, "r", "loved")
 
 
 def test_two_dismissals_still_deliver_the_next_message():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "say": "stretch now"}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99, "say": "stretch now"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
     assert ("Assistant", "stretch now") in sent
 
 
 def test_two_dismissals_explain_once_and_keep_delivering():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99, "why": "stretch"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     for _ in range(3):
-        eng.handle(Event("E"))
+        eng.handle(Event("TimeTick"))
     explanations = [m for _, m in sent if "dismissed stretch" in m]
     assert len(explanations) == 1
     assert eng.recent_decisions(1)[0]["reason_code"] == "fired"
@@ -309,47 +314,47 @@ def test_two_dismissals_explain_once_and_keep_delivering():
 def test_dismissal_older_than_seven_days_no_longer_counts():
     clock = {"now": T0}
     eng, sent, _, bus = wired(
-        [{"id": "r", "on": "E", "max_per_day": 99, "say": "ping"}], clock=clock
+        [{"id": "r", "on": "TimeTick", "max_per_day": 99, "say": "ping"}], clock=clock
     )
     feedback(bus, "r", "dismissed")
     clock["now"] = T0 + timedelta(days=8)
     feedback(bus, "r", "dismissed")  # only this one is live: no explanation, no mute
     assert not [m for _, m in sent if "dismissed" in m or m.startswith("Muted")]
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
     assert eng.rule_status()[0]["dismissals"] == 1.0
 
 
 def test_three_dismissals_mute_the_rule_and_explain_once():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}])
     for _ in range(3):
         feedback(bus, "r", "dismissed")
-    assert eng.handle(Event("E")) == []
+    assert eng.handle(Event("TimeTick")) == []
     assert eng.recent_decisions(1)[0]["reason_code"] == "muted"
     assert len([m for _, m in sent if m.startswith("Muted")]) == 1
 
 
 def test_acted_resets_dismissals_and_keeps_the_schedule():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "acted")
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
 
 
 def test_ignored_counts_as_half_a_dismissal():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}])
     for _ in range(3):
         feedback(bus, "r", "ignored")  # 1.5 in total: below the digest threshold
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
 
 
 def test_triggers_why_shows_reason_codes(capsys):
-    eng, _, clock, bus = wired([{"id": "r", "on": "E", "cooldown_s": 600, "max_per_day": 99}])
+    eng, _, clock, bus = wired([{"id": "r", "on": "TimeTick", "cooldown_s": 600, "max_per_day": 99}])
     orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
-    eng.handle(Event("E"))  # fires
-    eng.handle(Event("E"))  # cooldown
+    eng.handle(Event("TimeTick"))  # fires
+    eng.handle(Event("TimeTick"))  # cooldown
     _handle_slash_command("/triggers mute r 1", orch, "s")
-    eng.handle(Event("E"))  # muted
+    eng.handle(Event("TimeTick"))  # muted
     capsys.readouterr()
     _handle_slash_command("/triggers why", orch, "s")
     out = capsys.readouterr().out
@@ -357,7 +362,7 @@ def test_triggers_why_shows_reason_codes(capsys):
 
 
 def test_triggers_on_refuses_a_rule_that_is_not_in_config(capsys):
-    eng, _, _, bus = wired([{"id": "r", "on": "E"}])
+    eng, _, _, bus = wired([{"id": "r", "on": "TimeTick"}])
     orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
     _handle_slash_command("/triggers on ghost", orch, "s")
     assert "No rule 'ghost' in config.yaml." in capsys.readouterr().out
@@ -365,24 +370,24 @@ def test_triggers_on_refuses_a_rule_that_is_not_in_config(capsys):
 
 
 def test_triggers_off_then_on_round_trips_a_configured_rule(capsys):
-    eng, _, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    eng, _, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}])
     orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
     _handle_slash_command("/triggers off r", orch, "s")
-    assert eng.handle(Event("E")) == []
+    assert eng.handle(Event("TimeTick")) == []
     assert eng.recent_decisions(1)[0]["reason_code"] == "disabled"
     _handle_slash_command("/triggers on r", orch, "s")
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
 
 
 def test_triggers_snooze_suppresses_until_the_span_passes(capsys):
     clock = {"now": T0}
-    eng, _, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}], clock=clock)
+    eng, _, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}], clock=clock)
     orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
     _handle_slash_command("/triggers snooze r 2h", orch, "s")
     clock["now"] = T0 + timedelta(hours=1)
-    assert eng.handle(Event("E")) == []
+    assert eng.handle(Event("TimeTick")) == []
     clock["now"] = T0 + timedelta(hours=2, seconds=1)
-    assert eng.handle(Event("E")) == ["r"]
+    assert eng.handle(Event("TimeTick")) == ["r"]
 
 
 def test_triggers_reports_when_proactive_is_off(capsys):
@@ -391,8 +396,8 @@ def test_triggers_reports_when_proactive_is_off(capsys):
 
 
 def test_footer_names_the_rule_and_the_triggers_command():
-    eng, sent, _, _ = wired([{"id": "prep", "on": "E", "say": "Prep now"}], footer=True)
-    eng.handle(Event("E"))
+    eng, sent, _, _ = wired([{"id": "prep", "on": "TimeTick", "say": "Prep now"}], footer=True)
+    eng.handle(Event("TimeTick"))
     assert sent[0][1].endswith("why: rule prep \u00b7 /triggers")
 
 
@@ -518,7 +523,7 @@ def test_existing_db_without_proactive_tables_migrates_and_reopens(tmp_path):
 
 
 def test_acted_lets_the_dismissal_explanation_come_back():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99, "why": "stretch"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "acted")
@@ -528,7 +533,7 @@ def test_acted_lets_the_dismissal_explanation_come_back():
 
 
 def test_unmute_lets_the_dismissal_explanation_come_back():
-    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99, "why": "stretch"}])
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     eng.unmute("r")

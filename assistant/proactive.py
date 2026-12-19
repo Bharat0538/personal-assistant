@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time as dtime, timedelta
 from typing import Any, Callable
 
-from assistant.events import sanitize_text, validate_event
+from assistant.events import UnknownEventError, sanitize_text, spec_for, validate_event
 from assistant.proactive_store import ProactiveStore
 
 log = logging.getLogger(__name__)
@@ -174,6 +174,10 @@ class Rule:
         if not d.get("id") or not d.get("on"):
             raise ValueError("rule needs 'id' and 'on'")
         rid = str(d["id"])
+        try:
+            spec_for(str(d["on"]))
+        except UnknownEventError as exc:
+            raise ValueError(f"rule '{rid}': unknown event type '{d['on']}'") from exc
         unknown = sorted(str(k) for k in set(d) - _RULE_KEYS)
         if unknown:
             raise ValueError(f"rule '{rid}': unknown key(s): {', '.join(unknown)}")
