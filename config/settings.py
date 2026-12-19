@@ -36,6 +36,9 @@ class MemoryConfig:
     db_path: str = "data/assistant.db"
     max_conversation_history: int = 50
     summarize_threshold: int = 20
+    recall_k: int = 0             # 0 = per-turn recall off; N = inject top-N earlier snippets
+    recall_max_chars: int = 800   # total character budget for recalled snippets
+    auto_facts: str = "off"       # off | rules | llm  (automatic fact extraction)
 
 
 @dataclass
@@ -221,6 +224,9 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         summarize_threshold=int(
             data.get("memory", {}).get("summarize_threshold", 20)
         ),
+        recall_k=int(data.get("memory", {}).get("recall_k", 0)),
+        recall_max_chars=int(data.get("memory", {}).get("recall_max_chars", 800)),
+        auto_facts=str(data.get("memory", {}).get("auto_facts", "off")).lower(),
     )
     tools = ToolsConfig(
         web_search=bool(data.get("tools", {}).get("web_search", True)),

@@ -44,6 +44,8 @@ class Orchestrator:
         temperature: float = 0.7,
         max_tokens: int = 1024,
         confirm_tool: Callable[[str, dict[str, Any]], bool] | None = None,
+        retriever: Any | None = None,
+        fact_extractor: Any | None = None,
     ) -> None:
         self.provider = provider
         self.memory = memory
@@ -55,6 +57,10 @@ class Orchestrator:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.confirm_tool = confirm_tool
+        # Optional: per-turn recall (MemoryRetriever) and automatic facts (FactExtractor)
+        self.retriever = retriever
+        self.fact_extractor = fact_extractor
+        self.last_fact_changes: list[dict[str, Any]] = []
 
     def _effective_system_prompt(self) -> str:
         has_untrusted = any(
@@ -174,12 +180,17 @@ class Orchestrator:
         *,
         on_text_delta: Callable[[str], None] | None = None,
     ) -> str:
+        # Recall before saving the new message, so it cannot match itself
+        recalled = self._recall(user_message, session_id)
+
         # Save user message
         self.memory.add_message(session_id, "user", user_message)
 
         # Build message history for the LLM
         context = self.memory.get_context(session_id, max_history=self.max_history)
         messages = [LLMMessage(role="system", content=self._effective_system_prompt())]
+        if recalled:
+            messages.append(LLMMessage(role="system", content=recalled))
         for m in context:
             messages.append(LLMMessage(role=m["role"], content=m["content"]))
 
@@ -217,6 +228,7 @@ class Orchestrator:
                 final_content = response.content or ""
                 self.memory.add_message(session_id, "assistant", final_content)
                 self._maybe_compact(session_id)
+                self._maybe_extract_facts(user_message)
                 return final_content
 
             messages.append(
@@ -237,6 +249,23 @@ class Orchestrator:
             if on_text_delta is not None:
                 on_text_delta(final_content)
         return final_content
+
+    def _recall(self, user_message: str, session_id: str) -> str:
+        if self.retriever is None:
+            return ""
+        try:
+            return self.retriever.recall_block(user_message)
+        except Exception:  # noqa: BLE001 - recall is best-effort, never fail a turn
+            return ""
+
+    def _maybe_extract_facts(self, user_message: str) -> None:
+        self.last_fact_changes = []
+        if self.fact_extractor is None:
+            return
+        try:
+            self.last_fact_changes = self.fact_extractor(user_message)
+        except Exception:  # noqa: BLE001 - extraction is best-effort
+            self.last_fact_changes = []
 
     def run(self, user_message: str, session_id: str = "default") -> str:
         """Process one user turn and return the assistant's reply."""

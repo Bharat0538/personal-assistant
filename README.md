@@ -298,3 +298,19 @@ everything on your machine, and so does a local `ollama` server.
 - `privacy.mode: local_only` allows only `mock` and `ollama` (loopback `base_url`), and disables `web_search` and MCP servers. A cloud provider fails at startup, before any data is sent.
 - `privacy.redact` (default on) scrubs API keys, tokens, private-key blocks and `NAME=secret` lines from the outbound copy of each cloud request; stored history is unchanged. `redact_pii` also masks emails and long phone numbers. Redaction is pattern-based and best effort, not a guarantee.
 - `/privacy` shows today's cloud requests per provider (count, bytes, redactions). The ledger stores metadata only, never message content.
+
+## Memory (Phase 1)
+
+- **Per-turn recall** (`memory.recall_k`, default `0` = off): the top-N earlier messages
+  relevant to your new message are injected as a labelled *reference-data* block. The
+  current message never matches itself.
+- **Automatic facts** (`memory.auto_facts`, default `off`): `rules` learns a few durable facts
+  (name, city, employer, allergy) without a model; `llm` asks the configured provider for
+  JSON facts. Changes are printed as `[facts] UPDATE city = Pune (was Bengaluru)`. Values that
+  look like secrets are never stored.
+- **`/reflect`**: nightly-style reflection on demand: day summary, merges duplicate fact
+  values (keeps newest), optional TTL expiry (`ttl_days` in code, default: never), and records
+  open loops. **`/loops`** lists them.
+- Evals: `evals/memory_cases.yaml` (recall@k, contradiction, forgetting) run inside
+  `python -m evals.run_evals`.
+

@@ -74,6 +74,26 @@ def build_orchestrator(
     )
     local_only = priv.mode == "local_only"
 
+    retriever = None
+    if settings.memory.recall_k > 0:
+        from assistant.retrieval import MemoryRetriever
+
+        retriever = MemoryRetriever(
+            memory,
+            k=settings.memory.recall_k,
+            max_chars=settings.memory.recall_max_chars,
+        )
+
+    fact_extractor = None
+    if settings.memory.auto_facts in {"rules", "llm"}:
+        from assistant.facts import FactExtractor
+
+        fact_extractor = FactExtractor(
+            memory,
+            mode=settings.memory.auto_facts,
+            provider=provider if settings.memory.auto_facts == "llm" else None,
+        )
+
     reg = ToolRegistry()
     reg.register(CalculatorTool())
     if settings.tools.web_search and not local_only:
@@ -178,6 +198,8 @@ def build_orchestrator(
         temperature=settings.llm.temperature,
         max_tokens=settings.llm.max_tokens,
         confirm_tool=confirm_tool,
+        retriever=retriever,
+        fact_extractor=fact_extractor,
     )
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
     orch._ledger = provider.ledger  # type: ignore[attr-defined]
@@ -200,6 +222,8 @@ def print_help() -> None:
     print("  /fact <k> <v>   Remember a fact about the user")
     print("  /facts          List remembered user facts")
     print("  /forget <k>     Remove a remembered fact")
+    print("  /reflect        Run nightly reflection now (summary, merge/expire facts, open loops)")
+    print("  /loops          List open loops found in past messages")
     print("  /quit           Exit the assistant")
     print("  (anything else) Chat with the assistant\n")
 
@@ -294,6 +318,28 @@ def _handle_slash_command(
             for k, v in facts.items():
                 print(f"  {k}: {v}")
         return True, session_id
+    if user_input == "/reflect":
+        from datetime import datetime, timezone
+
+        from assistant.reflection import nightly_reflection
+
+        rep = nightly_reflection(orch.memory, datetime.now(timezone.utc))
+        print(
+            f"Reflection for {rep['day']}: {rep['messages']} message(s), "
+            f"{rep['open_loops_added']} new open loop(s), "
+            f"merged facts: {rep['facts_merged'] or 'none'}, "
+            f"expired facts: {rep['facts_expired'] or 'none'}"
+        )
+        return True, session_id
+    if user_input == "/loops":
+        from assistant.reflection import list_open_loops
+
+        loops = list_open_loops(orch.memory)
+        if not loops:
+            print("No open loops.")
+        for lp in loops:
+            print(f"  #{lp['id']} [{lp['session_id']}] {lp['text']}")
+        return True, session_id
     if user_input.startswith("/forget "):
         key = user_input.split(" ", 1)[1].strip()
         if not key:
@@ -304,6 +350,12 @@ def _handle_slash_command(
             print(f"No fact found for '{key}'")
         return True, session_id
     return True, session_id
+
+
+def _print_fact_changes(orch: Orchestrator) -> None:
+    for ch in getattr(orch, "last_fact_changes", []) or []:
+        old = f" (was {ch['old']})" if ch.get("old") is not None else ""
+        print(f"[facts] {ch['op']} {ch['key']} = {ch['new']}{old}")
 
 
 def _is_slash_command(text: str) -> bool:
@@ -318,6 +370,8 @@ def _is_slash_command(text: str) -> bool:
         "/privacy",
         "/compact",
         "/reminders",
+        "/reflect",
+        "/loops",
     } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))
 
 
@@ -455,6 +509,7 @@ def _text_loop(
         except Exception as exc:  # noqa: BLE001
             print(f"\n[error] {type(exc).__name__}: {exc}")
             continue
+        _print_fact_changes(orch)
 
         if speak_enabled:
             from ui.voice import speak
@@ -505,6 +560,7 @@ def _voice_loop(
             print(f"[error] {type(exc).__name__}: {exc}")
             continue
         print(f"{settings.assistant.name}: {reply}")
+        _print_fact_changes(orch)
         speak(reply, engine=tts_engine)
     return 0
 

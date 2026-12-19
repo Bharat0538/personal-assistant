@@ -1,0 +1,52 @@
+# Memory evals: recall@k, contradiction handling and forgetting.
+# Deterministic: hash embedding backend, rule-based fact extraction. No model calls.
+# Kinds:
+#   recall        - messages seeded into a session; expect `expect` in top-k snippets
+#   contradiction - user turns fed to the rule extractor; expect final fact value
+#   forget        - facts seeded, reconcile DELETE applied; expect fact absent from context
+
+cases:
+  - id: recall_city_from_past_session
+    kind: recall
+    k: 3
+    messages:
+      - "I moved to Pune last year and love the food there."
+      - "Can you help me plan a trip to Goa next month?"
+      - "My cat is named Biscuit."
+    query: "Where did I move to?"
+    expect: "Pune"
+
+  - id: recall_pet_name
+    kind: recall
+    k: 3
+    messages:
+      - "My cat is named Biscuit."
+      - "The quarterly report is due on Friday."
+      - "Remind me to buy groceries."
+    query: "what is my cat called"
+    expect: "Biscuit"
+
+  - id: contradiction_moved_city
+    kind: contradiction
+    turns:
+      - "I live in Bengaluru."
+      - "I moved to Pune."
+    key: city
+    expect_value: "Pune"
+
+  - id: contradiction_no_duplicate_when_same
+    kind: contradiction
+    turns:
+      - "I work at Acme Labs."
+      - "I work at Acme Labs."
+    key: employer
+    expect_value: "Acme Labs"
+
+  - id: forget_removes_fact_from_context
+    kind: forget
+    facts:
+      city: "Pune"
+      name: "Asha"
+    actions:
+      - {op: DELETE, key: city}
+    absent_key: city

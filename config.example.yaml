@@ -18,6 +18,9 @@ memory:
   db_path: data/assistant.db
   max_conversation_history: 50   # messages of history sent as context
   summarize_threshold: 20        # auto-compact older messages into a session summary
+  recall_k: 0                    # 0 = off. N = inject top-N earlier snippets relevant to each message
+  recall_max_chars: 800          # character budget for recalled snippets
+  auto_facts: off                # off | rules | llm  (learn facts like "I moved to Pune" automatically)
 
 tools:
   web_search: true
