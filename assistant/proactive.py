@@ -294,6 +294,7 @@ class ProactiveEngine:
         self._digest_explained: set[str] = set()
         self._mute_explained: dict[str, str] = {}  # rule -> mute end already explained
         self._recent: deque[dict[str, str]] = deque(maxlen=500)  # in-memory log
+        self._last_logged: dict[str, tuple[str, str]] = {}  # rule -> last (action, reason) logged
         self.pending_asks: list[dict[str, str]] = []
         if store is not None:
             self._load(store.load_state())
@@ -345,7 +346,12 @@ class ProactiveEngine:
         )
 
     def _record(self, decision: Decision, event: Event, now: datetime) -> None:
-        # Only rule id, event type, decision, reason code and time. Never payload text.
+        # Log transitions only: a repeated identical skip (for example a cooldown checked on every
+        # tick) is not written again. Only rule id, event type, decision, reason code and time.
+        key = (decision.action, decision.reason)
+        if self._last_logged.get(decision.rule_id) == key:
+            return
+        self._last_logged[decision.rule_id] = key
         row = {
             "rule_id": decision.rule_id,
             "event_type": event.type,

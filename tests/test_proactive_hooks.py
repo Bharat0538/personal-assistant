@@ -560,3 +560,14 @@ def test_notify_runs_outside_the_engine_lock():
     holder["eng"] = eng
     assert eng.handle(Event("TimeTick")) == ["r"]
     assert seen == [True]
+
+
+def test_repeated_identical_skips_are_logged_once(tmp_path):
+    store = ProactiveStore(tmp_path / "dedupe.db")
+    eng, _, clock = make([{"id": "r", "on": "TimeTick", "cooldown_s": 600}], store=store)
+    eng.handle(Event("TimeTick"))  # fires
+    for _ in range(5):
+        eng.handle(Event("TimeTick"))  # cooldown on every tick
+    reasons = [r["reason_code"] for r in store.recent_decisions(10)]
+    assert reasons == ["cooldown", "fired"]  # newest first: one cooldown row, not five
+    store.close()
