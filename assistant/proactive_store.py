@@ -31,7 +31,7 @@ _MIGRATIONS: list[tuple[int, list[str]]] = [
                 suppressed_until TEXT,
                 at_done TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
-                digest_explained INTEGER NOT NULL DEFAULT 0,
+                dismiss_explained INTEGER NOT NULL DEFAULT 0,
                 mute_explained TEXT NOT NULL DEFAULT ''
             )
             """,
@@ -102,7 +102,7 @@ class ProactiveStore:
             "suppressed_until",
             "at_done",
             "enabled",
-            "digest_explained",
+            "dismiss_explained",
             "mute_explained",
         )
         values = [row.get(c) for c in cols]

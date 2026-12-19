@@ -8,7 +8,7 @@ Design rules (see docs/CODEBASE_REVIEW.md, "Event and hook design"):
   in config AND the tool does not require confirmation; otherwise the rule is
   downgraded to ``notify``. Proactive code can therefore never bypass HITL.
 * Every rule has quiet hours, a cooldown, and a per-day cap. Repeated
-  dismissals first move a rule to digest-only, then mute it (anti-nag).
+  two live dismissals explain once that the rule stays on, and three mute it (anti-nag).
 * ``decide()`` returns a Decision with a reason code and never has side effects
   beyond the decision log. ``dispatch`` delivers what was decided.
 * Anti-nag state and the decision log persist in SQLite (``ProactiveStore``).
@@ -295,7 +295,7 @@ class ProactiveEngine:
         self._suppressed_until: dict[str, datetime] = {}
         self._at_done: dict[str, str] = {}  # rule -> date already fired for `at`
         self._off: set[str] = set()  # rules switched off with /triggers off
-        self._digest_explained: set[str] = set()
+        self._dismiss_explained: set[str] = set()
         self._mute_explained: dict[str, str] = {}  # rule -> mute end already explained
         self._recent: deque[dict[str, str]] = deque(maxlen=500)  # in-memory log
         self._last_logged: dict[str, tuple[str, str]] = {}  # rule -> last (action, reason) logged
@@ -323,8 +323,8 @@ class ProactiveEngine:
                 self._at_done[rid] = row["at_done"]
             if not row.get("enabled", 1):
                 self._off.add(rid)
-            if row.get("digest_explained"):
-                self._digest_explained.add(rid)
+            if row.get("dismiss_explained"):
+                self._dismiss_explained.add(rid)
             if row.get("mute_explained"):
                 self._mute_explained[rid] = row["mute_explained"]
 
@@ -344,7 +344,7 @@ class ProactiveEngine:
                 "suppressed_until": _iso(self._suppressed_until.get(rid)),
                 "at_done": self._at_done.get(rid, ""),
                 "enabled": 0 if rid in self._off else 1,
-                "digest_explained": 1 if rid in self._digest_explained else 0,
+                "dismiss_explained": 1 if rid in self._dismiss_explained else 0,
                 "mute_explained": self._mute_explained.get(rid, ""),
             },
         )
@@ -420,8 +420,8 @@ class ProactiveEngine:
                         f"/triggers unmute {rid} to change.",
                     )
                 )
-        elif total >= DIGEST_LIMIT and rid not in self._digest_explained:
-            self._digest_explained.add(rid)
+        elif total >= DIGEST_LIMIT and rid not in self._dismiss_explained:
+            self._dismiss_explained.add(rid)
             msgs.append(
                 (
                     "Assistant",
@@ -439,7 +439,7 @@ class ProactiveEngine:
             return []
         if action == "acted":
             self._dismiss_events[rid] = []
-            self._digest_explained.discard(rid)
+            self._dismiss_explained.discard(rid)
             self._persist(rid)
             return []
         if action == "dismissed":
@@ -471,7 +471,7 @@ class ProactiveEngine:
             self._require(rule_id)
             self._suppressed_until.pop(rule_id, None)
             self._dismiss_events[rule_id] = []
-            self._digest_explained.discard(rule_id)
+            self._dismiss_explained.discard(rule_id)
             self._persist(rule_id)
 
     def set_enabled(self, rule_id: str, enabled: bool) -> None:

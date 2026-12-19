@@ -273,7 +273,7 @@ def test_shipped_config_keeps_proactive_off_and_has_no_act_rules(tmp_path):
     assert all(rule.get("mode", "notify") != "act" for rule in settings.proactive.rules)
 
 
-# -- step 2: UserFeedback, digest-only, mute, /triggers ------------------------- #
+# -- step 2: UserFeedback, explain-once, mute, /triggers ------------------------- #
 
 def feedback(bus, rid, action):
     bus.publish(Event("UserFeedback", {"rule_id": rid, "action": action}))
@@ -344,7 +344,7 @@ def test_acted_resets_dismissals_and_keeps_the_schedule():
 def test_ignored_counts_as_half_a_dismissal():
     eng, sent, _, bus = wired([{"id": "r", "on": "TimeTick", "max_per_day": 99}])
     for _ in range(3):
-        feedback(bus, "r", "ignored")  # 1.5 in total: below the digest threshold
+        feedback(bus, "r", "ignored")  # 1.5 in total: below the explain-once threshold
     assert eng.handle(Event("TimeTick")) == ["r"]
 
 
