@@ -153,7 +153,7 @@ class Orchestrator:
                 f"{result.output}\n"
                 f"</untrusted_tool_output>"
             )
-        return json.dumps(payload)
+        return json.dumps(payload, default=str)
 
     def _record_response_usage(self, session_id: str, response: LLMResponse) -> None:
         if response.usage is None:

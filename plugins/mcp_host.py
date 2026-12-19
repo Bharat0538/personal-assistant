@@ -112,7 +112,9 @@ def _normalize_mcp_result(raw_result: Any) -> ToolResult:
     text_out = "\n".join(p for p in parts if p)
     if is_error:
         return ToolResult(ok=False, error=text_out or "MCP tool returned an error")
-    return ToolResult(ok=True, output=text_out, data=raw_result)
+    # Keep data JSON-safe: the raw CallToolResult is a pydantic object and
+    # cannot be serialised into the LLM tool message.
+    return ToolResult(ok=True, output=text_out, data=[p for p in parts if p] or None)
 
 
 class McpHostManager:
