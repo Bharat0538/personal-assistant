@@ -61,6 +61,10 @@ proactive:
   #   say: "Good morning - check /reminders"
   #   quiet_hours: "22:00-07:00"
   #   max_per_day: 1
+routing:
+  instant: true       # answer time/date/math and "open X on screen Y" without an LLM call (same HITL gate)
+  decider: off        # off | rules | model  (rules: skip tools for small talk)
+  latency: false      # record per-stage latency; view with /latency
 
 plugins:
   enabled: true

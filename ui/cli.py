@@ -187,6 +187,17 @@ def build_orchestrator(
         engine.attach(bus)
         proactive_runner = ProactiveRunner(bus, settings.proactive.interval_s)
         proactive_runner.start()
+    from assistant.clocks import LatencyRecorder
+    from assistant.decider import ModelDecider, RuleDecider
+    from assistant.instant import match_instant
+
+    routing = getattr(settings, "routing", None)
+    decider = None
+    if routing is not None and routing.decider == "rules":
+        decider = RuleDecider()
+    elif routing is not None and routing.decider == "model":
+        decider = ModelDecider(provider)
+    latency = LatencyRecorder() if routing is not None and routing.latency else None
 
     orch = Orchestrator(
         provider=provider,
@@ -200,6 +211,13 @@ def build_orchestrator(
         confirm_tool=confirm_tool,
         retriever=retriever,
         fact_extractor=fact_extractor,
+        instant_router=(
+            (lambda text, now: match_instant(text, now, calculator=None))
+            if routing is None or routing.instant
+            else None
+        ),
+        decider=decider,
+        latency=latency,
     )
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
     orch._ledger = provider.ledger  # type: ignore[attr-defined]
@@ -224,6 +242,7 @@ def print_help() -> None:
     print("  /forget <k>     Remove a remembered fact")
     print("  /reflect        Run nightly reflection now (summary, merge/expire facts, open loops)")
     print("  /loops          List open loops found in past messages")
+    print("  /latency        Show per-stage latency (needs routing.latency: true)")
     print("  /quit           Exit the assistant")
     print("  (anything else) Chat with the assistant\n")
 
@@ -331,6 +350,16 @@ def _handle_slash_command(
             f"expired facts: {rep['facts_expired'] or 'none'}"
         )
         return True, session_id
+    if user_input == "/latency":
+        rec = orch.latency
+        if rec is None:
+            print("Latency tracking is off. Set routing.latency: true in config.yaml.")
+        elif not rec.summary():
+            print("No latency samples yet.")
+        else:
+            for name, st in rec.summary().items():
+                print(f"  {name:<8} n={int(st['count'])} p50={st['p50_ms']} ms p95={st['p95_ms']} ms")
+        return True, session_id
     if user_input == "/loops":
         from assistant.reflection import list_open_loops
 
@@ -372,6 +401,7 @@ def _is_slash_command(text: str) -> bool:
         "/reminders",
         "/reflect",
         "/loops",
+        "/latency",
     } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))
 
 

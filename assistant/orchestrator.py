@@ -9,6 +9,8 @@ token usage accounting, and rolling conversation compaction.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from datetime import datetime
 from typing import Any, Callable
 
 from assistant.llm import LLMMessage, LLMProvider, LLMResponse
@@ -46,6 +48,10 @@ class Orchestrator:
         confirm_tool: Callable[[str, dict[str, Any]], bool] | None = None,
         retriever: Any | None = None,
         fact_extractor: Any | None = None,
+        instant_router: Callable[[str, datetime], Any] | None = None,
+        decider: Any | None = None,
+        latency: Any | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.provider = provider
         self.memory = memory
@@ -61,6 +67,56 @@ class Orchestrator:
         self.retriever = retriever
         self.fact_extractor = fact_extractor
         self.last_fact_changes: list[dict[str, Any]] = []
+        # Optional cheap-first routing: instant intents (no LLM), small decider, latency clocks
+        self.instant_router = instant_router
+        self.decider = decider
+        self.latency = latency
+        self.now_fn = now_fn or (lambda: datetime.now().astimezone())
+
+    def _stage(self, name: str):
+        return self.latency.stage(name) if self.latency is not None else nullcontext()
+
+    def _try_instant(
+        self, user_message: str, session_id: str, on_text_delta: Callable[[str], None] | None
+    ) -> str | None:
+        if self.instant_router is None:
+            return None
+        with self._stage("instant"):
+            match = self.instant_router(user_message, self.now_fn())
+            if match is None:
+                return None
+            if match.tool is not None:
+                if self.tools.get(match.tool) is None:
+                    return None  # tool not available here: fall back to the LLM
+                self.memory.add_message(session_id, "user", user_message)
+                msgs: list[LLMMessage] = []
+                call = {
+                    "id": f"instant_{match.intent}",
+                    "type": "function",
+                    "function": {"name": match.tool, "arguments": json.dumps(match.args)},
+                }
+                # Same HITL gate and cycle checks as LLM-requested tool calls
+                self._execute_tool_calls([call], msgs, set())
+                payload = json.loads(msgs[0].content or "{}")
+                reply = payload.get("output") or (
+                    "" if payload.get("ok") else f"[error] {payload.get('error', '')}"
+                )
+            else:
+                self.memory.add_message(session_id, "user", user_message)
+                reply = match.text
+            self.memory.add_message(session_id, "assistant", reply)
+        if on_text_delta is not None:
+            on_text_delta(reply)
+        return reply
+
+    def _tools_for_turn(self, user_message: str, tool_defs: list[dict[str, Any]] | None):
+        if tool_defs is None or self.decider is None:
+            return tool_defs
+        try:
+            decision = self.decider.decide(user_message)
+        except Exception:  # noqa: BLE001 - fail safe: keep tools available
+            return tool_defs
+        return None if getattr(decision, "route", "tool") == "chat" else tool_defs
 
     def _effective_system_prompt(self) -> str:
         has_untrusted = any(
@@ -180,8 +236,13 @@ class Orchestrator:
         *,
         on_text_delta: Callable[[str], None] | None = None,
     ) -> str:
+        instant = self._try_instant(user_message, session_id, on_text_delta)
+        if instant is not None:
+            return instant
+
         # Recall before saving the new message, so it cannot match itself
-        recalled = self._recall(user_message, session_id)
+        with self._stage("recall"):
+            recalled = self._recall(user_message, session_id)
 
         # Save user message
         self.memory.add_message(session_id, "user", user_message)
@@ -195,32 +256,34 @@ class Orchestrator:
             messages.append(LLMMessage(role=m["role"], content=m["content"]))
 
         tool_defs = self.tools.definitions() if self.tools.list_tools() else None
+        tool_defs = self._tools_for_turn(user_message, tool_defs)
 
         final_content = ""
         seen_calls: set[tuple[str, str]] = set()
 
         for _round in range(self.max_tool_rounds + 1):
-            if on_text_delta is not None:
-                response: LLMResponse | None = None
-                for ev in self.provider.chat_stream(
-                    messages,
-                    tools=tool_defs,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                ):
-                    if ev.type == "text_delta" and ev.text:
-                        on_text_delta(ev.text)
-                    elif ev.type == "done" and ev.response is not None:
-                        response = ev.response
-                if response is None:
-                    response = LLMResponse(content="")
-            else:
-                response = self.provider.chat(
-                    messages,
-                    tools=tool_defs,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                )
+            with self._stage("llm"):
+                if on_text_delta is not None:
+                    response: LLMResponse | None = None
+                    for ev in self.provider.chat_stream(
+                        messages,
+                        tools=tool_defs,
+                        temperature=self.temperature,
+                        max_tokens=self.max_tokens,
+                    ):
+                        if ev.type == "text_delta" and ev.text:
+                            on_text_delta(ev.text)
+                        elif ev.type == "done" and ev.response is not None:
+                            response = ev.response
+                    if response is None:
+                        response = LLMResponse(content="")
+                else:
+                    response = self.provider.chat(
+                        messages,
+                        tools=tool_defs,
+                        temperature=self.temperature,
+                        max_tokens=self.max_tokens,
+                    )
 
             self._record_response_usage(session_id, response)
 
@@ -238,7 +301,8 @@ class Orchestrator:
                     tool_calls=response.tool_calls,
                 )
             )
-            self._execute_tool_calls(response.tool_calls, messages, seen_calls)
+            with self._stage("tools"):
+                self._execute_tool_calls(response.tool_calls, messages, seen_calls)
 
         if not final_content:
             final_content = (

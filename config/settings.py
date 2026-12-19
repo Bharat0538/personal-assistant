@@ -103,6 +103,13 @@ class ProactiveConfig:
 
 
 @dataclass
+class RoutingConfig:
+    instant: bool = True          # answer time/date/math/"open X on screen Y" without an LLM call
+    decider: str = "off"          # off | rules | model  (skip tools for small talk)
+    latency: bool = False         # record per-stage latency; show with /latency
+
+
+@dataclass
 class AssistantConfig:
     name: str = "Assistant"
     system_prompt: str = (
@@ -122,6 +129,7 @@ class Settings:
     mcp: McpConfig = field(default_factory=McpConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+    routing: RoutingConfig = field(default_factory=RoutingConfig)
 
     def __post_init__(self) -> None:
         if not os.path.isabs(self.memory.db_path):
@@ -292,6 +300,13 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         rules=[r for r in (pro.get("rules") or []) if isinstance(r, dict)],
     )
 
+    routing_raw = data.get("routing", {}) or {}
+    routing = RoutingConfig(
+        instant=bool(routing_raw.get("instant", True)),
+        decider=str(routing_raw.get("decider", "off")).lower(),
+        latency=bool(routing_raw.get("latency", False)),
+    )
+
     return Settings(
         assistant=assistant,
         llm=llm,
@@ -302,4 +317,5 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         mcp=mcp,
         privacy=privacy,
         proactive=proactive,
+        routing=routing,
     )

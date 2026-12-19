@@ -314,3 +314,18 @@ everything on your machine, and so does a local `ollama` server.
 - Evals: `evals/memory_cases.yaml` (recall@k, contradiction, forgetting) run inside
   `python -m evals.run_evals`.
 
+## Cheap-first routing and speed (Phase 5)
+
+- **Instant intents** (`routing.instant`, default on): time, date, arithmetic and
+  `open <app> on screen <s>` are answered before any model call. Read-only intents return text
+  directly; the screen intent becomes a normal tool call and goes through the same confirmation
+  prompt. Benchmarks: `python -m evals.bench` (see `docs/BENCHMARKS.md`).
+- **Decider** (`routing.decider`, default `off`): `rules` or `model` decides whether a message is
+  small talk, in which case tools are withheld from that model call. Any decider error keeps tools
+  available.
+- **Latency clocks** (`routing.latency`, default `false`): per-stage timings, shown by `/latency`.
+- **Streaming tool execution: not implemented.** Tool-call arguments only arrive complete with the
+  final streamed response, and the confirmation gate and loop guard need complete arguments. Starting
+  a tool before its arguments are complete would run side effects before the HITL check, so the
+  safe version is deferred until the provider layer exposes per-call argument completion events.
+
