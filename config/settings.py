@@ -83,6 +83,15 @@ class McpConfig:
 
 
 @dataclass
+class PrivacyConfig:
+    mode: str = "cloud"  # cloud | local_only
+    redact: bool = True  # scrub secrets from outbound LLM messages
+    redact_pii: bool = False  # also mask emails / phone numbers
+    ledger: bool = True  # record per-request egress metadata (never content)
+    allowed_providers: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AssistantConfig:
     name: str = "Assistant"
     system_prompt: str = (
@@ -100,6 +109,7 @@ class Settings:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
 
     def __post_init__(self) -> None:
         if not os.path.isabs(self.memory.db_path):
@@ -247,6 +257,18 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         servers=mcp_servers,
     )
 
+    priv = data.get("privacy", {}) or {}
+    mode = str(priv.get("mode", "cloud")).lower()
+    if mode not in {"cloud", "local_only"}:
+        raise ValueError(f"privacy.mode must be 'cloud' or 'local_only', got '{mode}'")
+    privacy = PrivacyConfig(
+        mode=mode,
+        redact=bool(priv.get("redact", True)),
+        redact_pii=bool(priv.get("redact_pii", False)),
+        ledger=bool(priv.get("ledger", True)),
+        allowed_providers=[str(x).lower() for x in (priv.get("allowed_providers") or [])],
+    )
+
     return Settings(
         assistant=assistant,
         llm=llm,
@@ -255,4 +277,5 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         voice=voice,
         plugins=plugins,
         mcp=mcp,
+        privacy=privacy,
     )

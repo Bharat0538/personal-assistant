@@ -39,6 +39,14 @@ voice:
   enabled: false           # true => speak replies aloud (text mode)
   tts_engine: auto         # auto | pyttsx3 | say (macOS)
 
+privacy:
+  mode: cloud               # cloud | local_only (local_only: only mock/ollama on loopback;
+                            #   web_search and MCP servers are disabled)
+  redact: true              # scrub API keys/tokens/private keys from outbound LLM messages
+  redact_pii: false         # also mask emails and long phone numbers
+  ledger: true              # log per-request egress metadata (never content); see /privacy
+  # allowed_providers: [anthropic]   # optional allow-list in cloud mode
+
 plugins:
   enabled: true
   plugins_dir: plugins

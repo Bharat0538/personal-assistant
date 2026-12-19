@@ -55,9 +55,28 @@ def build_orchestrator(
 
     memory = Memory(settings.memory.db_path)
 
+    from assistant.privacy import (
+        EgressPolicy,
+        PrivacyGuardedProvider,
+        PrivacyLedger,
+    )
+
+    priv = settings.privacy
+    policy = EgressPolicy(mode=priv.mode, allowed_providers=tuple(priv.allowed_providers))
+    provider = PrivacyGuardedProvider(
+        provider,
+        settings.llm.provider,
+        policy,
+        PrivacyLedger(memory) if priv.ledger else None,
+        redact=priv.redact,
+        redact_pii=priv.redact_pii,
+        base_url=base_url or "",
+    )
+    local_only = priv.mode == "local_only"
+
     reg = ToolRegistry()
     reg.register(CalculatorTool())
-    if settings.tools.web_search:
+    if settings.tools.web_search and not local_only:
         reg.register(
             WebSearchTool(
                 provider=getattr(settings.tools, "search_provider", "auto")
@@ -103,7 +122,7 @@ def build_orchestrator(
     # Connect configured MCP servers (if enabled)
     mcp_manager = None
     mcp_cfg = getattr(settings, "mcp", None)
-    if mcp_cfg and mcp_cfg.enabled and mcp_cfg.servers:
+    if mcp_cfg and mcp_cfg.enabled and mcp_cfg.servers and not local_only:
         from plugins.mcp_host import McpHostManager, McpServerConfig
 
         server_cfgs = [
@@ -142,6 +161,7 @@ def build_orchestrator(
         confirm_tool=confirm_tool,
     )
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
+    orch._ledger = provider.ledger  # type: ignore[attr-defined]
     return orch
 
 
@@ -151,6 +171,7 @@ def print_help() -> None:
     print("  /history        Show recent conversation history")
     print("  /search <query> Full-text search across saved history")
     print("  /compact        Compact older session turns into a summary")
+    print("  /privacy        Show what was sent to cloud LLMs today (metadata only)")
     print("  /usage          Show token usage and estimated cost for this session")
     print("  /reminders      List pending local reminders")
     print("  /clear          Clear conversation history")
@@ -190,6 +211,18 @@ def _handle_slash_command(
             else:
                 for m in matches:
                     print(f"  [{m['session_id']}] {m['role']}: {m['content']}")
+        return True, session_id
+    if user_input == "/privacy":
+        ledger = getattr(orch, "_ledger", None)
+        rows = ledger.summary() if ledger else []
+        if not rows:
+            print("Nothing has left this machine today (no cloud LLM requests logged).")
+        for r in rows:
+            print(
+                f"  {r['provider']}/{r['model']}: {r['requests']} request(s), "
+                f"{r['bytes_sent']} bytes, {r['redactions']} redaction(s)"
+                + (f", {r['blocked']} blocked" if r["blocked"] else "")
+            )
         return True, session_id
     if user_input == "/usage":
         stats = orch.memory.get_usage_summary(session_id=session_id)
@@ -262,6 +295,7 @@ def _is_slash_command(text: str) -> bool:
         "/sessions",
         "/facts",
         "/usage",
+        "/privacy",
         "/compact",
         "/reminders",
     } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))

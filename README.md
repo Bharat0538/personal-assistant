@@ -292,3 +292,9 @@ everything on your machine, and so does a local `ollama` server.
   tracking completed hardening (Phases 1–2) and upcoming milestones (streaming,
   Gemini/Ollama providers, token accounting, MCP v2 host, reminders, Rich CLI,
   FastAPI SSE Web UI, and `sqlite-vec` hybrid search).
+
+### Privacy controls
+
+- `privacy.mode: local_only` allows only `mock` and `ollama` (loopback `base_url`), and disables `web_search` and MCP servers. A cloud provider fails at startup, before any data is sent.
+- `privacy.redact` (default on) scrubs API keys, tokens, private-key blocks and `NAME=secret` lines from the outbound copy of each cloud request; stored history is unchanged. `redact_pii` also masks emails and long phone numbers. Redaction is pattern-based and best effort, not a guarantee.
+- `/privacy` shows today's cloud requests per provider (count, bytes, redactions). The ledger stores metadata only, never message content.
