@@ -9,12 +9,14 @@ from __future__ import annotations
 import socket
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from assistant.events import UndeclaredPayloadError, UnknownEventError, sanitize_text
 from assistant.proactive import Event, EventBus, ProactiveEngine, ProactiveRunner, Rule
 from assistant.proactive_store import ProactiveStore
+from ui.cli import _handle_slash_command
 
 T0 = datetime(2026, 12, 19, 8, 0, 0)
 ROOT = Path(__file__).resolve().parent.parent
@@ -245,3 +247,117 @@ def test_shipped_config_keeps_proactive_off_and_has_no_act_rules(tmp_path):
     )
     assert settings.proactive.enabled is False
     assert all(rule.get("mode", "notify") != "act" for rule in settings.proactive.rules)
+
+
+# -- step 2: UserFeedback, digest-only, mute, /triggers ------------------------- #
+
+def feedback(bus, rid, action):
+    bus.publish(Event("UserFeedback", {"rule_id": rid, "action": action}))
+
+
+def wired(rules, *, footer=False, clock=None):
+    eng, sent, clock = make(rules, clock=clock, footer=footer)
+    bus = EventBus()
+    eng.attach(bus)
+    return eng, sent, clock, bus
+
+
+def test_unknown_feedback_action_is_rejected():
+    eng, _, _, bus = wired([{"id": "r", "on": "E"}])
+    with pytest.raises(ValueError):
+        feedback(bus, "r", "loved")
+
+
+def test_two_dismissals_move_the_rule_to_digest_only():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    assert eng.handle(Event("E")) == []
+    assert eng.recent_decisions(1)[0]["reason_code"] == "digest_only"
+
+
+def test_digest_only_is_explained_exactly_once():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    for _ in range(3):
+        eng.handle(Event("E"))
+    explanations = [m for _, m in sent if "stop pinging" in m]
+    assert explanations == ["I'll stop pinging you about stretch; /triggers to change."]
+
+
+def test_three_dismissals_mute_the_rule_and_explain_once():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    for _ in range(3):
+        feedback(bus, "r", "dismissed")
+    assert eng.handle(Event("E")) == []
+    assert eng.recent_decisions(1)[0]["reason_code"] == "muted"
+    assert len([m for _, m in sent if m.startswith("Muted")]) == 1
+
+
+def test_acted_resets_dismissals_and_keeps_the_schedule():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "acted")
+    assert eng.handle(Event("E")) == ["r"]
+
+
+def test_ignored_counts_as_half_a_dismissal():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    for _ in range(3):
+        feedback(bus, "r", "ignored")  # 1.5 in total: below the digest threshold
+    assert eng.handle(Event("E")) == ["r"]
+
+
+def test_triggers_why_shows_reason_codes(capsys):
+    eng, _, clock, bus = wired([{"id": "r", "on": "E", "cooldown_s": 600, "max_per_day": 99}])
+    orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
+    eng.handle(Event("E"))  # fires
+    eng.handle(Event("E"))  # cooldown
+    _handle_slash_command("/triggers mute r 1", orch, "s")
+    eng.handle(Event("E"))  # muted
+    capsys.readouterr()
+    _handle_slash_command("/triggers why", orch, "s")
+    out = capsys.readouterr().out
+    assert "-> cooldown" in out and "-> muted" in out and "-> fired" in out
+
+
+def test_triggers_on_refuses_a_rule_that_is_not_in_config(capsys):
+    eng, _, _, bus = wired([{"id": "r", "on": "E"}])
+    orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
+    _handle_slash_command("/triggers on ghost", orch, "s")
+    assert "No rule 'ghost' in config.yaml." in capsys.readouterr().out
+    assert "ghost" not in eng.rules
+
+
+def test_triggers_off_then_on_round_trips_a_configured_rule(capsys):
+    eng, _, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}])
+    orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
+    _handle_slash_command("/triggers off r", orch, "s")
+    assert eng.handle(Event("E")) == []
+    assert eng.recent_decisions(1)[0]["reason_code"] == "disabled"
+    _handle_slash_command("/triggers on r", orch, "s")
+    assert eng.handle(Event("E")) == ["r"]
+
+
+def test_triggers_snooze_suppresses_until_the_span_passes(capsys):
+    clock = {"now": T0}
+    eng, _, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99}], clock=clock)
+    orch = SimpleNamespace(_proactive_engine=eng, _proactive_bus=bus)
+    _handle_slash_command("/triggers snooze r 2h", orch, "s")
+    clock["now"] = T0 + timedelta(hours=1)
+    assert eng.handle(Event("E")) == []
+    clock["now"] = T0 + timedelta(hours=2, seconds=1)
+    assert eng.handle(Event("E")) == ["r"]
+
+
+def test_triggers_reports_when_proactive_is_off(capsys):
+    _handle_slash_command("/triggers", SimpleNamespace(), "s")
+    assert "Proactive triggers are off" in capsys.readouterr().out
+
+
+def test_footer_names_the_rule_and_the_triggers_command():
+    eng, sent, _, _ = wired([{"id": "prep", "on": "E", "say": "Prep now"}], footer=True)
+    eng.handle(Event("E"))
+    assert sent[0][1].endswith("why: rule prep \u00b7 /triggers")

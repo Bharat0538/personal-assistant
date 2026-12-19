@@ -277,6 +277,7 @@ def print_help() -> None:
     print("  /reflect        Run nightly reflection now (summary, merge/expire facts, open loops)")
     print("  /loops          List open loops found in past messages")
     print("  /latency        Show per-stage latency (needs routing.latency: true)")
+    print("  /triggers       Proactive rules: list | why | mute | unmute | snooze | off | on | dismiss | acted")
     print("  /quit           Exit the assistant")
     print("  (anything else) Chat with the assistant\n")
 
@@ -337,6 +338,9 @@ def _handle_slash_command(
             print("Session history compacted into summary.")
         else:
             print("Not enough unsummarized messages to compact yet.")
+        return True, session_id
+    if user_input == "/triggers" or user_input.startswith("/triggers "):
+        _triggers_command(orch, user_input[len("/triggers"):].strip())
         return True, session_id
     if user_input == "/reminders":
         res = orch.tools.run("list_reminders", status="pending")
@@ -415,6 +419,116 @@ def _handle_slash_command(
     return True, session_id
 
 
+_REASON_TEXT = {
+    "fired": "matched and delivered",
+    "downgraded": "act downgraded to notify: the tool is not allowed to run unattended",
+    "disabled": "rule is off (/triggers on to re-enable)",
+    "muted": "rule is muted (/triggers unmute to change)",
+    "quiet_hours": "inside quiet_hours",
+    "cooldown": "inside cooldown_s",
+    "daily_cap": "max_per_day reached today",
+    "digest_only": "two dismissals: digest only",
+    "min_gap": "min_gap_s shared with the rule's group",
+    "expired": "event was older than expires_s",
+    "missing_source": "a required source is not available",
+}
+
+
+def _parse_span(text: str) -> int:
+    """'90s', '30m', '2h' or '1d' to seconds. Raises ValueError on anything else."""
+    text = text.strip().lower()
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    if len(text) < 2 or text[-1] not in units or not text[:-1].isdigit():
+        raise ValueError(f"expected a duration like 30m, 2h or 1d, got '{text}'")
+    return int(text[:-1]) * units[text[-1]]
+
+
+def _triggers_command(orch: Orchestrator, arg: str) -> None:
+    """/triggers [list|why [rule]|mute <rule> [days]|unmute|snooze <rule> <span>|off|on|dismiss|acted <rule>]."""
+    from assistant.proactive import Event
+
+    engine = getattr(orch, "_proactive_engine", None)
+    bus = getattr(orch, "_proactive_bus", None)
+    if engine is None:
+        print("Proactive triggers are off. Set proactive.enabled: true in config.yaml to use them.")
+        return
+    parts = arg.split()
+    sub = parts[0].lower() if parts else "list"
+    args = parts[1:]
+
+    def need_rule() -> str | None:
+        if not args:
+            print(f"Usage: /triggers {sub} <rule>")
+            return None
+        if args[0] not in engine.rules:
+            print(f"No rule '{args[0]}' in config.yaml.")
+            return None
+        return args[0]
+
+    try:
+        if sub == "list":
+            rows = engine.rule_status()
+            if not rows:
+                print("No proactive rules are configured in config.yaml.")
+            for r in rows:
+                notes = []
+                if r["muted_until"]:
+                    notes.append(f"muted until {r['muted_until'][:16]}")
+                if r["digest_only"]:
+                    notes.append("digest only")
+                print(
+                    f"  {r['id']:<16} {'on' if r['enabled'] else 'off':<4} mode={r['mode']} "
+                    f"priority={r['priority']} fired_today={r['fired_today']} "
+                    f"last={(r['last_fired'] or '-')[:16]} dismissals={r['dismissals']:g}"
+                    + (f" [{'; '.join(notes)}]" if notes else "")
+                )
+        elif sub == "why":
+            rule_id = args[0] if args else None
+            rows = engine.recent_decisions(20, rule_id)
+            if not rows:
+                print("No trigger decisions yet.")
+            for r in rows:
+                verb = "fired" if r["decision"] == "fire" else "skipped"
+                print(
+                    f"  {r['ts'][:16]} {verb}: rule {r['rule_id']} on {r['event_type']} "
+                    f"-> {r['reason_code']} ({_REASON_TEXT.get(r['reason_code'], r['reason_code'])})"
+                )
+        elif sub == "mute":
+            rid = need_rule()
+            if rid:
+                days = float(args[1]) if len(args) > 1 else 7.0
+                engine.mute(rid, days)
+                print(f"Muted {rid} for {days:g} day(s).")
+        elif sub == "unmute":
+            rid = need_rule()
+            if rid:
+                engine.unmute(rid)
+                print(f"Unmuted {rid}.")
+        elif sub == "snooze":
+            rid = need_rule()
+            if rid:
+                if len(args) < 2:
+                    print("Usage: /triggers snooze <rule> <span>, for example 2h")
+                else:
+                    engine.snooze(rid, _parse_span(args[1]))
+                    print(f"Snoozed {rid} for {args[1]}.")
+        elif sub in {"off", "on"}:
+            rid = need_rule()
+            if rid:
+                engine.set_enabled(rid, sub == "on")
+                print(f"Rule {rid} is now {sub}.")
+        elif sub in {"dismiss", "acted"}:
+            rid = need_rule()
+            if rid and bus is not None:
+                bus.publish(Event("UserFeedback", {"rule_id": rid, "action": {"dismiss": "dismissed"}.get(sub, sub)}))
+                print(f"Recorded '{sub}' for {rid}.")
+        else:
+            print("Usage: /triggers [list | why [rule] | mute <rule> [days] | unmute <rule> | "
+                  "snooze <rule> <span> | off <rule> | on <rule> | dismiss <rule> | acted <rule>]")
+    except ValueError as exc:
+        print(f"[triggers] {exc}")
+
+
 def _print_fact_changes(orch: Orchestrator) -> None:
     for ch in getattr(orch, "last_fact_changes", []) or []:
         old = f" (was {ch['old']})" if ch.get("old") is not None else ""
@@ -436,7 +550,7 @@ def _is_slash_command(text: str) -> bool:
         "/reflect",
         "/loops",
         "/latency",
-    } or text.startswith(("/switch ", "/fact ", "/forget ", "/search "))
+    } or text.startswith(("/switch ", "/fact ", "/forget ", "/search ", "/triggers "))
 
 
 def _run_mcp_server(settings) -> int:
