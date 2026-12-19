@@ -576,3 +576,22 @@ def test_repeated_identical_skips_are_logged_once(tmp_path):
     reasons = [r["reason_code"] for r in store.recent_decisions(10)]
     assert reasons == ["cooldown", "fired"]  # newest first: one cooldown row, not five
     store.close()
+
+
+def test_two_fire_events_produce_two_fire_rows(tmp_path):
+    store = ProactiveStore(tmp_path / "fires.db")
+    eng, _, _ = make([{"id": "r", "on": "TimeTick", "max_per_day": 99}], store=store)
+    eng.handle(Event("TimeTick"))
+    eng.handle(Event("TimeTick"))
+    reasons = [r["reason_code"] for r in store.recent_decisions(10)]
+    assert reasons == ["fired", "fired"]
+    store.close()
+
+
+def test_two_consecutive_identical_skips_produce_one_row(tmp_path):
+    store = ProactiveStore(tmp_path / "skips.db")
+    eng, _, _ = make([{"id": "r", "on": "TimeTick", "quiet_hours": "07:00-09:00"}], store=store)
+    eng.handle(Event("TimeTick"))
+    eng.handle(Event("TimeTick"))
+    assert [r["reason_code"] for r in store.recent_decisions(10)] == ["quiet_hours"]
+    store.close()

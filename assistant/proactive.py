@@ -350,12 +350,16 @@ class ProactiveEngine:
         )
 
     def _record(self, decision: Decision, event: Event, now: datetime) -> None:
-        # Log transitions only: a repeated identical skip (for example a cooldown checked on every
-        # tick) is not written again. Only rule id, event type, decision, reason code and time.
+        # Fires are always logged. A repeated identical skip (for example a cooldown checked on every
+        # tick) is logged once until the state changes. Only rule id, event type, decision, reason
+        # code and time are stored, never payload text.
         key = (decision.action, decision.reason)
-        if self._last_logged.get(decision.rule_id) == key:
+        if decision.fired:
+            self._last_logged.pop(decision.rule_id, None)
+        elif self._last_logged.get(decision.rule_id) == key:
             return
-        self._last_logged[decision.rule_id] = key
+        else:
+            self._last_logged[decision.rule_id] = key
         row = {
             "rule_id": decision.rule_id,
             "event_type": event.type,
