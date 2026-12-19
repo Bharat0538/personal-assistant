@@ -535,3 +535,28 @@ def test_unmute_lets_the_dismissal_explanation_come_back():
     feedback(bus, "r", "dismissed")
     feedback(bus, "r", "dismissed")
     assert len([m for _, m in sent if "dismissed stretch" in m]) == 2
+
+
+def test_notify_runs_outside_the_engine_lock():
+    import threading
+
+    holder: dict = {}
+    seen: list[bool] = []
+
+    def notify(title, text):
+        # Ask another thread whether the engine lock is free. RLock is re-entrant, so the
+        # same thread could not tell; a second thread can.
+        def probe():
+            got = holder["eng"]._lock.acquire(timeout=0.5)
+            seen.append(got)
+            if got:
+                holder["eng"]._lock.release()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join(2.0)
+
+    eng = ProactiveEngine([Rule.from_dict({"id": "r", "on": "TimeTick"})], notify)
+    holder["eng"] = eng
+    assert eng.handle(Event("TimeTick")) == ["r"]
+    assert seen == [True]

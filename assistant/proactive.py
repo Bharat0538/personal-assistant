@@ -559,7 +559,8 @@ class ProactiveEngine:
             self._emit(msgs)
             return []
         now = event.ts or self.clock()
-        fired: list[str] = []
+        plans: list[tuple[Rule, Decision]] = []
+        # Phase 1 (under the lock): decide, log and commit counters. No callbacks here.
         with self._lock:
             for rule in list(self.rules.values()):
                 if not self._matches(rule, event, now):
@@ -567,12 +568,27 @@ class ProactiveEngine:
                 decision = self.decide(rule, event, now)
                 self._record(decision, event, now)
                 if decision.fired:
-                    try:
-                        self._dispatch(rule, event, now, decision)
-                    except Exception as exc:  # noqa: BLE001 - one rule must not stop the others
-                        log.warning("proactive rule %s failed: %s", rule.id, type(exc).__name__)
-                    fired.append(rule.id)
+                    self._commit_firing(rule, now)
+                    plans.append((rule, decision))
+        # Phase 2 (lock released): notify and run tools, so a slow callback never blocks others.
+        fired: list[str] = []
+        for rule, decision in plans:
+            try:
+                self._dispatch(rule, event, decision)
+            except Exception as exc:  # noqa: BLE001 - one rule must not stop the others
+                log.warning("proactive rule %s failed: %s", rule.id, type(exc).__name__)
+            fired.append(rule.id)
         return fired
+
+    def _commit_firing(self, rule: Rule, now: datetime) -> None:
+        """Count a firing before delivery, so anti-nag limits hold even if delivery fails."""
+        self._last_fired[rule.id] = now
+        day, count = self._fired_today.get(rule.id, ("", 0))
+        today = now.date().isoformat()
+        self._fired_today[rule.id] = (today, count + 1 if day == today else 1)
+        if rule.at:
+            self._at_done[rule.id] = today
+        self._persist(rule.id)
 
     # -- dispatch --------------------------------------------------------- #
     def _say(self, title: str, body: str, rule: Rule) -> None:
@@ -580,42 +596,33 @@ class ProactiveEngine:
             body = f"{body}\n{WHY_FOOTER.format(rule=rule.id)}"
         self.notify(title, body)
 
-    def _dispatch(self, rule: Rule, event: Event, now: datetime, decision: Decision) -> None:
+    def _dispatch(self, rule: Rule, event: Event, decision: Decision) -> None:
         values = {k: sanitize_text(v) for k, v in event.payload.items()}
         mode = decision.mode
         try:
+            text = rule.say.format_map(_SafeFormat(values)) if rule.say else rule.id
+        except Exception:  # noqa: BLE001 - a bad template must not abort the turn
+            self._say("Error", f"rule '{rule.id}' has an invalid message template", rule)
+            return
+        if decision.reason == DOWNGRADED:
+            text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
+        if mode == ACT:
             try:
-                text = rule.say.format_map(_SafeFormat(values)) if rule.say else rule.id
-            except Exception:  # noqa: BLE001 - a bad template must not abort the turn
-                self._say("Error", f"rule '{rule.id}' has an invalid message template", rule)
-                return
-            if decision.reason == DOWNGRADED:
-                text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
-            if mode == ACT:
-                try:
-                    result = self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
-                except Exception as exc:  # noqa: BLE001 - a failing tool must not retry every tick
-                    self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(exc, 120)}", rule)
-                else:
-                    if getattr(result, "ok", True) is False:
-                        reason = getattr(result, "error", "") or "the tool reported a failure"
-                        self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(reason, 120)}", rule)
-                    else:
-                        self._say("Done", f"{text} -> ran {rule.tool}", rule)
-            elif mode == ASK:
-                self.pending_asks.append({"rule": rule.id, "text": text})
-                self._say("Question", text, rule)
+                result = self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
+            except Exception as exc:  # noqa: BLE001 - a failing tool must not retry every tick
+                self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(exc, 120)}", rule)
             else:
-                self._say("Assistant", text, rule)
-        finally:
-            # Always count the firing, even if dispatch raised, so anti-nag limits hold.
-            self._last_fired[rule.id] = now
-            day, count = self._fired_today.get(rule.id, ("", 0))
-            today = now.date().isoformat()
-            self._fired_today[rule.id] = (today, count + 1 if day == today else 1)
-            if rule.at:
-                self._at_done[rule.id] = today
-            self._persist(rule.id)
+                if getattr(result, "ok", True) is False:
+                    reason = getattr(result, "error", "") or "the tool reported a failure"
+                    self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(reason, 120)}", rule)
+                else:
+                    self._say("Done", f"{text} -> ran {rule.tool}", rule)
+        elif mode == ASK:
+            with self._lock:
+                self.pending_asks.append({"rule": rule.id, "text": text})
+            self._say("Question", text, rule)
+        else:
+            self._say("Assistant", text, rule)
 
 
 class ProactiveRunner:
