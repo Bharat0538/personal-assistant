@@ -591,11 +591,15 @@ class ProactiveEngine:
                 text = f"{text} (would run '{rule.tool}', but it is not allowed to act unattended)"
             if mode == ACT:
                 try:
-                    self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
+                    result = self.run_tool(rule.tool, rule.args)  # type: ignore[misc]
                 except Exception as exc:  # noqa: BLE001 - a failing tool must not retry every tick
                     self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(exc, 120)}", rule)
                 else:
-                    self._say("Done", f"{text} -> ran {rule.tool}", rule)
+                    if getattr(result, "ok", True) is False:
+                        reason = getattr(result, "error", "") or "the tool reported a failure"
+                        self._say("Error", f"{text} -> '{rule.tool}' failed: {sanitize_text(reason, 120)}", rule)
+                    else:
+                        self._say("Done", f"{text} -> ran {rule.tool}", rule)
             elif mode == ASK:
                 self.pending_asks.append({"rule": rule.id, "text": text})
                 self._say("Question", text, rule)

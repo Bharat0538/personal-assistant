@@ -16,6 +16,7 @@ import pytest
 from assistant.events import UndeclaredPayloadError, UnknownEventError, sanitize_text
 from assistant.proactive import Event, EventBus, ProactiveEngine, ProactiveRunner, Rule
 from assistant.proactive_store import ProactiveStore
+from tools.registry import ToolResult
 from tools.reminders import ReminderBridge, ReminderScheduler, ReminderStore
 from ui.cli import _handle_slash_command
 
@@ -479,3 +480,16 @@ def test_build_orchestrator_wires_bridge_and_shutdown_stops_runner(tmp_path):
         stop_reminder_scheduler(orch)
         orch.memory.close()
     assert not thread.is_alive()
+
+
+def test_tool_result_with_ok_false_is_reported_as_error_not_done():
+    rule = {"id": "r", "on": "TimeTick", "mode": "act", "tool": "time_now", "say": "morning"}
+    eng, sent, _ = make(
+        [rule],
+        run_tool=lambda n, a: ToolResult(ok=False, error="disk\nfull\x07"),
+        act_tools={"time_now"},
+        tool_requires_confirmation=lambda n: False,
+    )
+    eng.handle(Event("TimeTick"))
+    assert [t for t, _ in sent] == ["Error"]
+    assert "disk full" in sent[0][1] and "\x07" not in sent[0][1]
