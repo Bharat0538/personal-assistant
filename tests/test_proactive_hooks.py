@@ -515,3 +515,23 @@ def test_existing_db_without_proactive_tables_migrates_and_reopens(tmp_path):
     conn.close()
     assert {"conversations", "proactive_state", "proactive_decisions", "proactive_schema_version"} <= tables
     assert version == 1
+
+
+def test_acted_lets_the_dismissal_explanation_come_back():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "acted")
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    assert len([m for _, m in sent if "dismissed stretch" in m]) == 2
+
+
+def test_unmute_lets_the_dismissal_explanation_come_back():
+    eng, sent, _, bus = wired([{"id": "r", "on": "E", "max_per_day": 99, "why": "stretch"}])
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    eng.unmute("r")
+    feedback(bus, "r", "dismissed")
+    feedback(bus, "r", "dismissed")
+    assert len([m for _, m in sent if "dismissed stretch" in m]) == 2

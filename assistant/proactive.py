@@ -425,6 +425,7 @@ class ProactiveEngine:
             return []
         if action == "acted":
             self._dismiss_events[rid] = []
+            self._digest_explained.discard(rid)
             self._persist(rid)
             return []
         if action == "dismissed":
@@ -456,6 +457,7 @@ class ProactiveEngine:
             self._require(rule_id)
             self._suppressed_until.pop(rule_id, None)
             self._dismiss_events[rule_id] = []
+            self._digest_explained.discard(rule_id)
             self._persist(rule_id)
 
     def set_enabled(self, rule_id: str, enabled: bool) -> None:
