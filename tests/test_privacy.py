@@ -168,3 +168,49 @@ def test_ollama_remote_host_is_redacted_and_logged(tmp_path):
     assert "sk-ant" not in inner.seen[0].content
     (row,) = ledger.summary()
     assert row["provider"] == "ollama" and row["requests"] == 1 and row["redactions"] == 1
+
+
+def test_local_only_skips_user_plugins_with_stderr_notice(tmp_path, monkeypatch, capsys):
+    from config.settings import _dict_to_settings
+    from plugins.loader import PluginLoader
+    from ui.cli import build_orchestrator
+
+    calls = []
+    monkeypatch.setattr(PluginLoader, "load_all", lambda self, reg: calls.append(self) or None)
+    s = _dict_to_settings(
+        {
+            "llm": {"provider": "mock", "model": "mock-model"},
+            "memory": {"db_path": str(tmp_path / "p.db")},
+            "privacy": {"mode": "local_only"},
+            "plugins": {"enabled": True, "plugins_dir": str(tmp_path)},
+        }
+    )
+    build_orchestrator(s)
+    assert calls == []
+    err = capsys.readouterr().err
+    assert "plugins" in err and "skipped" in err and "local_only" in err
+
+
+def test_cloud_mode_still_loads_plugins(tmp_path, monkeypatch):
+    from config.settings import _dict_to_settings
+    from plugins.loader import PluginLoader
+    from ui.cli import build_orchestrator
+
+    calls = []
+    from plugins.loader import PluginLoadReport
+
+    def fake_load(self, reg):
+        calls.append(self)
+        return PluginLoadReport()
+
+    monkeypatch.setattr(PluginLoader, "load_all", fake_load)
+    s = _dict_to_settings(
+        {
+            "llm": {"provider": "mock", "model": "mock-model"},
+            "memory": {"db_path": str(tmp_path / "q.db")},
+            "privacy": {"mode": "cloud"},
+            "plugins": {"enabled": True, "plugins_dir": str(tmp_path)},
+        }
+    )
+    build_orchestrator(s)
+    assert len(calls) == 1

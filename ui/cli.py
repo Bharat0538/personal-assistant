@@ -129,7 +129,13 @@ def build_orchestrator(
     register_reminder_tools(reg, reminder_store)
 
     # Load user plugins (each adds tools to the registry)
-    if settings.plugins.enabled:
+    if settings.plugins.enabled and local_only:
+        # User plugins are arbitrary code that may make network calls, so local_only skips them.
+        print(
+            "[plugins] skipped: privacy.mode is 'local_only' (plugins may make network calls)",
+            file=sys.stderr,
+        )
+    elif settings.plugins.enabled:
         from plugins.loader import PluginLoader
 
         loader = PluginLoader(settings.plugins.plugins_dir)
