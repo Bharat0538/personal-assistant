@@ -41,6 +41,12 @@ tools:
 voice:
   enabled: false           # true => speak replies aloud (text mode)
   tts_engine: auto         # auto | pyttsx3 | say (macOS)
+  pipeline:                # always-on pipeline (assistant/voice_pipeline.py); off by default
+    enabled: false
+    hot_window_seconds: 8  # follow-ups need no wake word for this long after a reply
+    stt_url: ""            # local STT server; must be loopback
+    tts_url: ""            # local TTS server; must be loopback
+    allow_remote_engines: false
 
 privacy:
   mode: cloud               # cloud | local_only (local_only: only mock/ollama on loopback;

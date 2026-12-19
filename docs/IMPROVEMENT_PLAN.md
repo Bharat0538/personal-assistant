@@ -134,13 +134,13 @@ Effort: S ≤ ½ day, M ≈ 1–2 days, L ≈ 3+ days. **Model** = who should do
 - [ ] 2.5 Tests with a fake clock (steal Freefall's `coarse_clock` idea).
 
 ### Phase 3 — Always-on voice (L) — design **Sonnet**, glue Haiku
-- [ ] 3.1 Pipeline modules with swappable engines: VAD → wake word (openWakeWord) → STT
+- [~] interfaces + fakes done; real engines untested (needs human) 3.1 Pipeline modules with swappable engines: VAD → wake word (openWakeWord) → STT
   (whisper.cpp/mlx-whisper) → router → TTS (Piper/Kokoro/`say`). Define a tiny
   interface so a Wyoming satellite can replace any stage later.
-- [ ] 3.2 Hot window after replies (isair-style): follow-ups need no wake word for N seconds.
-- [ ] 3.3 Barge-in: speech during TTS stops playback; stream TTS sentence by sentence.
-- [ ] 3.4 Local-only enforcement: STT/TTS hosts restricted to loopback unless explicitly allowed.
-- [ ] 3.5 Latency clocks on every stage (wake → first audio).
+- [x] 3.2 Hot window after replies (isair-style): follow-ups need no wake word for N seconds.
+- [x] barge-in logic; real playback needs human 3.3 Barge-in: speech during TTS stops playback; stream TTS sentence by sentence.
+- [x] 3.4 Local-only enforcement: STT/TTS hosts restricted to loopback unless explicitly allowed.
+- [x] turn_to_first_audio (utterance start -> first sentence) 3.5 Latency clocks on every stage (wake → first audio).
 
 ### Phase 4 — Privacy you can prove (M) — design **Sonnet**
 - [ ] 4.1 Egress allowlist: all HTTP from providers/tools passes one client that checks host

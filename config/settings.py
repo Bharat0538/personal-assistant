@@ -57,6 +57,12 @@ class VoiceConfig:
     enabled: bool = False
     tts_engine: str = "auto"
     stt_engine: str = "speechrecognition"
+    # Always-on pipeline (assistant/voice_pipeline.py). Off by default; no mic is opened by config alone.
+    pipeline_enabled: bool = False
+    hot_window_seconds: float = 8.0
+    stt_url: str = ""          # local STT server; must be loopback unless allow_remote_engines
+    tts_url: str = ""          # local TTS server; same rule
+    allow_remote_engines: bool = False
 
 
 @dataclass
@@ -256,10 +262,17 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
             data.get("tools", {}).get("command_allow_list", [])
         ),
     )
+    voice_raw = data.get("voice", {}) or {}
+    pipe_raw = voice_raw.get("pipeline", {}) or {}
     voice = VoiceConfig(
-        enabled=bool(data.get("voice", {}).get("enabled", False)),
-        tts_engine=data.get("voice", {}).get("tts_engine", "auto"),
-        stt_engine=data.get("voice", {}).get("stt_engine", "speechrecognition"),
+        enabled=bool(voice_raw.get("enabled", False)),
+        tts_engine=voice_raw.get("tts_engine", "auto"),
+        stt_engine=voice_raw.get("stt_engine", "speechrecognition"),
+        pipeline_enabled=bool(pipe_raw.get("enabled", False)),
+        hot_window_seconds=float(pipe_raw.get("hot_window_seconds", 8.0)),
+        stt_url=str(pipe_raw.get("stt_url", "")),
+        tts_url=str(pipe_raw.get("tts_url", "")),
+        allow_remote_engines=bool(pipe_raw.get("allow_remote_engines", False)),
     )
     plugins = PluginsConfig(
         enabled=bool(data.get("plugins", {}).get("enabled", True)),

@@ -358,3 +358,15 @@ All off by default.
   confirmations.
 - Not done: 7.3 (coverage gate and mutation checks), skipped by request.
 
+## Always-on voice pipeline (Phase 3, off by default)
+
+`assistant/voice_pipeline.py` holds the pipeline: VAD -> wake word -> STT -> reply -> TTS.
+- Engines sit behind small interfaces (`VAD`, `WakeWord`, `STT`, `TTS`). Fakes drive every test.
+  Real engines are optional: `OpenWakeWordEngine` needs `openwakeword`, `SayTTS` uses macOS `say`.
+- The state machine is pure and frame-driven. It has a hot window (`hot_window_seconds`: follow-ups
+  need no wake word), barge-in (3 speech frames during playback stop it), and streams the reply
+  sentence by sentence.
+- Local STT/TTS URLs must be loopback unless `allow_remote_engines: true`.
+- Not wired into the CLI yet: there is no microphone capture loop. Enabling `voice.pipeline` changes
+  nothing until a capture loop calls `VoicePipeline.feed`.
+
