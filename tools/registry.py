@@ -8,9 +8,20 @@ security metadata (`requires_confirmation`, `untrusted_output`).
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
+
+_CLOSING_TAG_RE = re.compile(r"</untrusted_tool_output", re.IGNORECASE)
+
+
+def wrap_untrusted(source: str, text: str) -> str:
+    """Wrap text in one untrusted_tool_output block, neutralising any closing tag inside it."""
+    # A literal closing tag in the content would end the wrapper early; escape it.
+    body = _CLOSING_TAG_RE.sub("<\\\\/untrusted_tool_output", text)
+    return f'<untrusted_tool_output tool="{source}">\n{body}\n</untrusted_tool_output>'
 
 
 @dataclass

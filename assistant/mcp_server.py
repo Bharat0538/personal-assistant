@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any, TextIO
 
-from tools.registry import ToolRegistry
+from tools.registry import ToolRegistry, wrap_untrusted
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -95,10 +95,15 @@ class McpServer:
         self._seen.add(sig)
         res = self.registry.run(name, **args)
         if not res.ok:
-            return _text_result(res.error or "error", is_error=True)
-        text = res.output or json.dumps(res.data, default=str)
-        if tool.untrusted_output and res.output:
-            text = f'<untrusted_tool_output tool="{name}">\n{text}\n</untrusted_tool_output>'
+            err = res.error or "error"
+            if tool.untrusted_output:
+                err = wrap_untrusted(name, err)
+            return _text_result(err, is_error=True)
+        if tool.untrusted_output:
+            # Untrusted tools expose only wrapped output, never raw data.
+            text = wrap_untrusted(name, res.output) if res.output else ""
+        else:
+            text = res.output or json.dumps(res.data, default=str)
         return _text_result(text, is_error=False)
 
 
