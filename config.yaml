@@ -56,3 +56,9 @@ mcp:
       requires_confirmation: true
       enabled: true
 
+
+# Friendly names for screen-control plugin (index or display name).
+# Run the assistant and ask "list screens" to see indexes.
+screens:
+  A: 1
+  B: 2
