@@ -147,3 +147,24 @@ def test_build_orchestrator_refuses_cloud_provider_in_local_only(tmp_path):
     )
     with pytest.raises(EgressBlocked):
         build_orchestrator(s)
+
+
+def test_ollama_loopback_is_local_not_redacted_or_logged(tmp_path):
+    mem = Memory(tmp_path / "t.db")
+    ledger = PrivacyLedger(mem)
+    inner = _Capture()
+    g = PrivacyGuardedProvider(inner, "ollama", EgressPolicy(), ledger, base_url="http://localhost:11434")
+    g.chat([LLMMessage(role="user", content="key sk-ant-api03-abcdefghijklmnop")])
+    assert "sk-ant-api03" in inner.seen[0].content
+    assert ledger.summary() == []
+
+
+def test_ollama_remote_host_is_redacted_and_logged(tmp_path):
+    mem = Memory(tmp_path / "t.db")
+    ledger = PrivacyLedger(mem)
+    inner = _Capture()
+    g = PrivacyGuardedProvider(inner, "ollama", EgressPolicy(), ledger, base_url="http://192.168.1.20:11434")
+    g.chat([LLMMessage(role="user", content="key sk-ant-api03-abcdefghijklmnop")])
+    assert "sk-ant" not in inner.seen[0].content
+    (row,) = ledger.summary()
+    assert row["provider"] == "ollama" and row["requests"] == 1 and row["redactions"] == 1

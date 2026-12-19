@@ -238,6 +238,11 @@ class PrivacyGuardedProvider(LLMProvider):
         self.redact_pii = redact_pii
         self.base_url = base_url
         self.policy.check(self.provider_name, base_url)  # fail fast at construction
+        # ollama counts as local only when it points at loopback; otherwise its traffic
+        # leaves the machine and gets the same redaction and ledger treatment as cloud.
+        self.is_local = self.provider_name == "mock" or (
+            self.provider_name == "ollama" and is_loopback_url(base_url)
+        )
 
     def supports_tools(self) -> bool:
         return self.inner.supports_tools()
@@ -250,9 +255,9 @@ class PrivacyGuardedProvider(LLMProvider):
                 self.ledger.record(self.provider_name, self.model, 0, 0, blocked=True)
             raise
         redactions = 0
-        if self.redact and self.provider_name not in LOCAL_PROVIDERS:
+        if self.redact and not self.is_local:
             messages, redactions = redact_messages(messages, pii=self.redact_pii)
-        if self.ledger and self.provider_name not in LOCAL_PROVIDERS:
+        if self.ledger and not self.is_local:
             size = sum(len((m.content or "").encode("utf-8")) for m in messages)
             self.ledger.record(self.provider_name, self.model, size, redactions)
         return messages
