@@ -69,11 +69,11 @@ class ProactiveStore:
 
     def _migrate(self) -> None:
         self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_version "
+            "CREATE TABLE IF NOT EXISTS proactive_schema_version "
             "(name TEXT PRIMARY KEY, version INTEGER NOT NULL)"
         )
         row = self._conn.execute(
-            "SELECT version FROM schema_version WHERE name = ?", (SCHEMA_NAME,)
+            "SELECT version FROM proactive_schema_version WHERE name = ?", (SCHEMA_NAME,)
         ).fetchone()
         current = int(row["version"]) if row else 0
         for target, statements in _MIGRATIONS:
@@ -82,7 +82,7 @@ class ProactiveStore:
             for stmt in statements:
                 self._conn.execute(stmt)
             self._conn.execute(
-                "INSERT INTO schema_version (name, version) VALUES (?, ?) "
+                "INSERT INTO proactive_schema_version (name, version) VALUES (?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET version = excluded.version",
                 (SCHEMA_NAME, target),
             )

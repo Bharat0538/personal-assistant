@@ -7,6 +7,7 @@ a fake clock; nothing here sleeps or reads the wall clock.
 from __future__ import annotations
 
 import socket
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -493,3 +494,24 @@ def test_tool_result_with_ok_false_is_reported_as_error_not_done():
     eng.handle(Event("TimeTick"))
     assert [t for t, _ in sent] == ["Error"]
     assert "disk full" in sent[0][1] and "\x07" not in sent[0][1]
+
+
+def test_existing_db_without_proactive_tables_migrates_and_reopens(tmp_path):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE conversations (id INTEGER PRIMARY KEY, content TEXT)")
+    conn.commit()
+    conn.close()
+
+    ProactiveStore(db).close()
+    store = ProactiveStore(db)  # reopening must be idempotent
+    store.close()
+
+    conn = sqlite3.connect(db)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    version = conn.execute(
+        "SELECT version FROM proactive_schema_version WHERE name = 'proactive'"
+    ).fetchone()[0]
+    conn.close()
+    assert {"conversations", "proactive_state", "proactive_decisions", "proactive_schema_version"} <= tables
+    assert version == 1
