@@ -177,11 +177,14 @@ def build_orchestrator(
             print(f"[mcp] {srv_name}: {len(tool_names)} tool(s) loaded")
 
     proactive_runner = None
+    proactive_engine = None
+    proactive_bus = None
     if settings.proactive.enabled:
         from assistant.proactive import EventBus, ProactiveEngine, ProactiveRunner, Rule
+        from assistant.proactive_store import ProactiveStore
         from tools.reminders import send_desktop_notification
 
-        engine = ProactiveEngine(
+        proactive_engine = ProactiveEngine(
             [Rule.from_dict(r) for r in settings.proactive.rules],
             send_desktop_notification,
             run_tool=lambda name, args: reg.run(name, **args),
@@ -189,10 +192,13 @@ def build_orchestrator(
             tool_requires_confirmation=lambda n: (
                 (t := reg.get(n)) is None or t.requires_confirmation
             ),
+            store=ProactiveStore(settings.memory.db_path),
+            footer=settings.proactive.show_why_footer,
         )
-        bus = EventBus()
-        engine.attach(bus)
-        proactive_runner = ProactiveRunner(bus, settings.proactive.interval_s)
+        # Runtime bus: a bad event is dropped and logged rather than crashing a poller.
+        proactive_bus = EventBus(strict=False)
+        proactive_engine.attach(proactive_bus)
+        proactive_runner = ProactiveRunner(proactive_bus, settings.proactive.interval_s)
         proactive_runner.start()
     integ = getattr(settings, "integrations", None)
     if integ is not None and integ.homeassistant_enabled and integ.homeassistant_url:
@@ -242,6 +248,8 @@ def build_orchestrator(
     orch._mcp_manager = mcp_manager  # type: ignore[attr-defined]
     orch._ledger = provider.ledger  # type: ignore[attr-defined]
     orch._proactive = proactive_runner  # type: ignore[attr-defined]
+    orch._proactive_engine = proactive_engine  # type: ignore[attr-defined]
+    orch._proactive_bus = proactive_bus  # type: ignore[attr-defined]
     # Reminders were stored but never fired; start the poller here so CLI and web both get it.
     from tools.reminders import ReminderScheduler
 
@@ -443,6 +451,7 @@ def _run_mcp_server(settings) -> int:
         serve_stdio(McpServer(orch.tools), sys.stdin, sys.stdout)
     finally:
         stop_reminder_scheduler(orch)
+        stop_proactive_runner(orch)
         mgr = getattr(orch, "_mcp_manager", None)
         if mgr is not None:
             mgr.close()
@@ -537,6 +546,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
     finally:
         stop_reminder_scheduler(orch)
+        stop_proactive_runner(orch)
         mcp_mgr = getattr(orch, "_mcp_manager", None)
         if mcp_mgr is not None:
             mcp_mgr.close()
@@ -548,6 +558,13 @@ def stop_reminder_scheduler(orch: Orchestrator) -> None:
     sched = getattr(orch, "_reminder_scheduler", None)
     if sched is not None:
         sched.stop()
+
+
+def stop_proactive_runner(orch: Orchestrator) -> None:
+    """Stop the proactive TimeTick thread (joins it, bounded) if proactive is enabled."""
+    runner = getattr(orch, "_proactive", None)
+    if runner is not None:
+        runner.stop()
 
 
 def _text_loop(

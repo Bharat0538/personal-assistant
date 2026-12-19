@@ -106,6 +106,7 @@ class ProactiveConfig:
     interval_s: float = 30.0
     act_tools: list[str] = field(default_factory=list)  # tools allowed to run unattended
     rules: list[dict[str, Any]] = field(default_factory=list)
+    show_why_footer: bool = True  # append "why: rule X · /triggers" to proactive notifications
 
 
 @dataclass
@@ -320,6 +321,7 @@ def _dict_to_settings(data: dict[str, Any]) -> Settings:
         interval_s=float(pro.get("interval_s", 30)),
         act_tools=[str(t) for t in (pro.get("act_tools") or [])],
         rules=[r for r in (pro.get("rules") or []) if isinstance(r, dict)],
+        show_why_footer=bool(pro.get("show_why_footer", True)),
     )
 
     integ_raw = data.get("integrations", {}) or {}

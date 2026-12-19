@@ -120,11 +120,11 @@ def test_act_downgrades_to_notify(kw):
 
 
 def test_bus_isolates_handler_errors_and_attaches():
-    eng, sent, _ = make([{"id": "r", "on": "E"}])
+    eng, sent, _ = make([{"id": "r", "on": "TimeTick"}])
     bus = EventBus()
-    bus.subscribe("E", lambda e: 1 / 0)
+    bus.subscribe("TimeTick", lambda e: 1 / 0)  # declared type: publish validates it first
     eng.attach(bus)
-    bus.publish(Event("E"))
+    bus.publish(Event("TimeTick"))
     assert len(sent) == 1
 
 

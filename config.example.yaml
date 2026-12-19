@@ -60,6 +60,7 @@ proactive:
   enabled: false            # opt in. Rules fire on events; default mode is notify.
   interval_s: 30
   act_tools: []             # tools allowed to run unattended (never ones needing confirmation)
+  show_why_footer: true     # add "why: rule X · /triggers" under proactive notifications
   rules: []
   # - id: morning
   #   on: TimeTick
