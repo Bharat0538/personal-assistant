@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from assistant.proactive import Event, EventBus
 from tools.registry import Tool, ToolRegistry, ToolResult
 
 
@@ -245,6 +246,39 @@ class ReminderScheduler:
             self._stop_event.set()
             self._thread.join(timeout=2.0)
             self._thread = None
+
+
+class ReminderBridge:
+    """IMP-28: publish ``ReminderDue`` on the proactive bus for each fired reminder.
+
+    The event carries id, title and due_at only; the message body is never copied.
+    The original ``on_fire`` callable still runs, so reminders notify the same way
+    whether or not any ``ReminderDue`` rule exists.
+    """
+
+    def __init__(
+        self,
+        bus: EventBus,
+        then: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.bus = bus
+        self.then = then
+
+    def __call__(self, record: dict[str, Any]) -> None:
+        try:
+            self.bus.publish(
+                Event(
+                    "ReminderDue",
+                    {
+                        "id": int(record["id"]),
+                        "title": str(record.get("title", "")),
+                        "due_at": str(record.get("due_at", "")),
+                    },
+                )
+            )
+        finally:
+            if self.then is not None:
+                self.then(record)
 
 
 class CreateReminderTool(Tool):

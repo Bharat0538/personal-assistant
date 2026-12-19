@@ -7,7 +7,7 @@ a fake clock; nothing here sleeps or reads the wall clock.
 from __future__ import annotations
 
 import socket
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +16,7 @@ import pytest
 from assistant.events import UndeclaredPayloadError, UnknownEventError, sanitize_text
 from assistant.proactive import Event, EventBus, ProactiveEngine, ProactiveRunner, Rule
 from assistant.proactive_store import ProactiveStore
+from tools.reminders import ReminderBridge, ReminderScheduler, ReminderStore
 from ui.cli import _handle_slash_command
 
 T0 = datetime(2026, 12, 19, 8, 0, 0)
@@ -361,3 +362,90 @@ def test_footer_names_the_rule_and_the_triggers_command():
     eng, sent, _, _ = wired([{"id": "prep", "on": "E", "say": "Prep now"}], footer=True)
     eng.handle(Event("E"))
     assert sent[0][1].endswith("why: rule prep \u00b7 /triggers")
+
+
+# -- step 3: ReminderBridge (IMP-28) ------------------------------------------------ #
+
+REMINDER_NOW = datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+
+def test_reminder_fires_reminder_due_exactly_once(tmp_path):
+    store = ReminderStore(tmp_path / "rem.db")
+    store.create("Stretch", due_at=REMINDER_NOW.isoformat(), message="move")
+    bus = EventBus()
+    received: list[Event] = []
+    bus.subscribe("ReminderDue", received.append)
+    sched = ReminderScheduler(store, on_fire=ReminderBridge(bus))
+
+    sched.check_once(now=REMINDER_NOW)
+    sched.check_once(now=REMINDER_NOW)
+
+    assert len(received) == 1
+    assert received[0].type == "ReminderDue"
+    assert set(received[0].payload) == {"id", "title", "due_at"}
+    assert received[0].payload["title"] == "Stretch"
+    store.close()
+
+
+def test_reminder_due_event_never_carries_the_message_body(tmp_path):
+    store = ReminderStore(tmp_path / "body.db")
+    store.create("Call", due_at=REMINDER_NOW.isoformat(), message="SECRET BODY TEXT")
+    bus = EventBus()
+    received: list[Event] = []
+    bus.subscribe("ReminderDue", received.append)
+    ReminderScheduler(store, on_fire=ReminderBridge(bus)).check_once(now=REMINDER_NOW)
+
+    assert "message" not in received[0].payload
+    assert "SECRET BODY TEXT" not in str(received[0].payload)
+    store.close()
+
+
+def test_bridge_still_runs_the_original_notification(tmp_path):
+    store = ReminderStore(tmp_path / "notify.db")
+    store.create("Tea", due_at=REMINDER_NOW.isoformat())
+    bus = EventBus()
+    original: list[dict] = []
+    ReminderScheduler(
+        store, on_fire=ReminderBridge(bus, then=original.append)
+    ).check_once(now=REMINDER_NOW)
+
+    assert len(original) == 1 and original[0]["title"] == "Tea"
+    store.close()
+
+
+def test_reminder_due_rule_notifies_once_through_the_engine(tmp_path):
+    store = ReminderStore(tmp_path / "engine.db")
+    store.create("Water plants", due_at=REMINDER_NOW.isoformat())
+    eng, sent, _ = make([{"id": "water", "on": "ReminderDue", "say": "Due: {title}"}])
+    bus = EventBus()
+    eng.attach(bus)
+    ReminderScheduler(store, on_fire=ReminderBridge(bus)).check_once(now=REMINDER_NOW)
+
+    assert sent == [("Assistant", "Due: Water plants")]
+    store.close()
+
+
+def test_build_orchestrator_wires_bridge_and_shutdown_stops_runner(tmp_path):
+    from config.settings import _dict_to_settings
+    from ui.cli import build_orchestrator, stop_proactive_runner, stop_reminder_scheduler
+
+    settings = _dict_to_settings(
+        {
+            "llm": {"provider": "mock", "model": "mock-model"},
+            "memory": {"db_path": str(tmp_path / "orch.db")},
+            "plugins": {"enabled": False},
+            "mcp": {"enabled": False},
+            "proactive": {"enabled": True, "interval_s": 3600, "rules": []},
+        }
+    )
+    orch = build_orchestrator(settings)
+    try:
+        assert isinstance(orch._reminder_scheduler.on_fire, ReminderBridge)
+        runner = orch._proactive
+        thread = runner._t
+        assert thread is not None and thread.is_alive()
+    finally:
+        stop_proactive_runner(orch)
+        stop_reminder_scheduler(orch)
+        orch.memory.close()
+    assert not thread.is_alive()

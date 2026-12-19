@@ -254,6 +254,10 @@ def build_orchestrator(
     from tools.reminders import ReminderScheduler
 
     reminder_scheduler = ReminderScheduler(reminder_store)
+    if proactive_bus is not None:
+        from tools.reminders import ReminderBridge
+
+        reminder_scheduler.on_fire = ReminderBridge(proactive_bus, then=reminder_scheduler.on_fire)
     reminder_scheduler.start()
     orch._reminder_scheduler = reminder_scheduler  # type: ignore[attr-defined]
     return orch
